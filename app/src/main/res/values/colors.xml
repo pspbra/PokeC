@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与 Windows 版一致的浅色主题 -->
+    <color name="bg">#EEF2F6</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="surface_alt">#E9EDF2</color>
+    <color name="stroke">#CCD3DD</color>
+    <color name="text_primary">#1F2430</color>
+    <color name="text_secondary">#5C6777</color>
+    <color name="text_faint">#8B94A5</color>
+    <color name="accent">#3A7DD4</color>
+    <color name="accent_light">#5FB2E8</color>
+    <color name="green">#2F8F4E</color>
+    <color name="amber">#A86F14</color>
+    <color name="orange">#D9822B</color>
+    <color name="red">#C23B3B</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="scrim">#B3000000</color>
+    <color name="ic_launcher_background">#3C3489</color>
+</resources>

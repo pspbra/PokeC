@@ -1,0 +1,178 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PokeC</string>
+    <string name="app_subtitle">Champions 队伍识别</string>
+
+    <!-- 首次启动向导 -->
+    <string name="setup_data_title">正在准备数据</string>
+    <string name="setup_data_extracting">正在解压识别数据…</string>
+    <string name="setup_data_extracting_percent">正在解压识别数据… %1$d%%</string>
+    <string name="setup_data_ready">数据已就绪</string>
+    <string name="setup_data_ready_from">数据已就绪（来源：%1$s）</string>
+    <string name="setup_data_failed">数据准备失败：%1$s</string>
+    <string name="setup_data_missing">尚未导入识别数据。请选择「打开数据包」加载已下载的压缩包，或「构建数据」联网下载。</string>
+    <string name="setup_data_source_note">数据包更快：建议先在电脑上取得数据包 zip，再用「打开数据包」导入。联网构建需要下载全部精灵图与资料，耗时可能长达数十分钟到数小时，且必须保持网络畅通。</string>
+    <string name="setup_data_build_incomplete">构建已结束，但识别数据仍不完整（缺少 data.json 或精灵图）。请检查网络后重试，或改用「打开数据包」。</string>
+    <string name="setup_permission_title">权限准备</string>
+    <string name="setup_notification_label">通知权限</string>
+    <string name="setup_permission_note">悬浮窗权限用于在游戏画面上显示气泡与队伍面板；未授权时无法打开悬浮窗。通知权限用于显示运行状态。</string>
+    <string name="setup_permission_grant">去授权</string>
+    <string name="setup_permission_granted">已授权</string>
+    <string name="setup_permission_denied">未授权</string>
+    <string name="setup_enter_main">进入主界面</string>
+
+    <!-- 主界面 -->
+    <string name="main_section_status">运行状态</string>
+    <string name="main_status_overlay_permission">悬浮窗权限</string>
+    <string name="main_status_overlay">悬浮窗</string>
+    <string name="main_status_engine">识别核心</string>
+    <string name="main_overlay_running">运行中 · %1$d × %2$d</string>
+    <string name="main_overlay_display_only">已打开 · 仅显示结果</string>
+    <string name="main_overlay_stopped">未运行</string>
+    <string name="main_overlay_error">未运行 · %1$s</string>
+    <string name="main_engine_idle">未加载</string>
+    <string name="main_engine_loading">加载中…</string>
+    <string name="main_engine_ready">就绪</string>
+    <string name="main_engine_failed_retry">加载失败 · 点按重试</string>
+    <string name="main_btn_update_data">构建/更新数据（联网）</string>
+    <string name="main_btn_build_data">构建数据（联网下载）</string>
+    <string name="main_btn_open_data_pack">打开数据包</string>
+    <string name="main_btn_screenshot">打开截图并识别</string>
+    <string name="main_btn_open_overlay">打开悬浮窗</string>
+    <string name="main_btn_start_capture">开启屏幕捕获</string>
+    <string name="main_btn_return_game">返回游戏</string>
+    <string name="main_btn_stop_overlay">停止悬浮窗</string>
+
+    <!-- 数据更新 -->
+    <string name="main_update_title">构建/更新数据</string>
+    <string name="main_update_preparing">准备更新…</string>
+    <string name="main_update_running">正在处理数据，请稍候…</string>
+    <string name="main_update_data_not_ready">识别数据尚未准备完成，请先打开数据包或构建数据</string>
+    <string name="main_update_stop_overlay">更新数据会先停止当前悬浮窗，是否继续？</string>
+    <string name="main_update_stop_and_update">停止并继续</string>
+    <string name="main_update_running_button">构建中…</string>
+    <string name="main_update_done">更新完成：%1$s</string>
+    <string name="main_update_failed">更新失败：%1$s</string>
+    <string name="main_update_done_toast">数据更新完成，识别核心将重新加载</string>
+    <string name="main_update_failed_toast">数据更新失败：%1$s</string>
+
+    <!-- 在线构建数据 -->
+    <string name="main_build_title">构建数据</string>
+    <string name="main_build_confirm">将联网下载全部精灵图与宝可梦资料（已存在的图片会跳过），并从零重建 data.json。\n\n耗时很长：第一次构建通常需要数十分钟到数小时，取决于网络状况；过程中必须保持联网，不要中途退出应用。\n\n如果你已经有数据包 zip，用「打开数据包」导入会快得多。\n\n确定要开始联网构建吗？</string>
+    <string name="main_build_confirm_ok">仍然构建</string>
+
+    <!-- 打开数据包 -->
+    <string name="data_pack_title">打开数据包</string>
+    <string name="data_pack_reading">正在读取数据包…</string>
+    <string name="data_pack_replace_confirm">已存在识别数据，导入将整体覆盖（data.json 与全部精灵图）。是否继续？</string>
+    <string name="data_pack_replace">覆盖导入</string>
+    <string name="data_pack_stop_overlay">导入数据包需要先停止当前悬浮窗，是否继续？</string>
+    <string name="data_pack_done_toast">数据包导入完成：%1$d 条资料 / %2$d 个图库目录</string>
+    <string name="data_pack_failed">数据包导入失败：%1$s</string>
+
+    <!-- 识别核心 -->
+    <string name="engine_data_missing">尚未导入识别数据，请先「打开数据包」或「构建数据」</string>
+
+    <string name="main_hint">识别结果只在悬浮窗显示。开启悬浮窗后进入游戏选人画面，画面出现 Trigger 时会自动识别；也可在主界面选择截图识别。点击气泡查看结果，右上角可切换队伍，矩形右上角的圆形 × 可关闭面板。\n\n“打开数据包”导入本地的数据包 zip（推荐）；“构建/更新数据”联网下载缺失的精灵图并重建资料，第一次从零构建耗时很长。</string>
+    <string name="main_privacy">所有画面仅在本机处理，不上传；仅用于个人学习与非正式对战辅助。</string>
+
+    <!-- 队伍页面 -->
+    <string name="side_enemy">对方</string>
+    <string name="side_my">我方</string>
+
+    <!-- 卡片 -->
+    <string name="card_slot_title_side">%1$s #%2$d</string>
+    <string name="card_slot_title_missing">%1$s #%2$d（资料缺失）</string>
+    <string name="card_slot_title_unknown">%1$s #%2$d（未识别）</string>
+    <string name="card_unknown">— 未识别 —</string>
+    <string name="card_missing_data">%1$s（资料缺失）</string>
+    <string name="card_confidence">置信 %1$d%%</string>
+    <string name="card_mega_tag">（超级进化）</string>
+    <string name="card_no_abilities">（无特性资料）</string>
+    <string name="card_ability_no_desc">暂无特性说明</string>
+    <string name="card_ability_desc">查看特性说明</string>
+    <string name="card_name_desc">查看常见招式、道具和性格</string>
+    <string name="card_sprite_hint">%1$s（点击可切回本体）</string>
+    <string name="card_sprite_revert">点击切回本体形态</string>
+    <string name="card_form_base">本体</string>
+    <string name="card_form_switch">切换为 %1$s（mega）</string>
+    <string name="matchup_four_weak">四倍弱点</string>
+    <string name="matchup_weak">弱点</string>
+    <string name="matchup_resist">抵抗</string>
+    <string name="matchup_four_resist">四倍抵抗</string>
+    <string name="matchup_immune">免疫</string>
+
+    <!-- 模式 / Trigger 状态 -->
+    <string name="mode_unknown">模式：未判定</string>
+    <string name="mode_single">模式：单打</string>
+    <string name="mode_double">模式：双打</string>
+    <string name="trigger_hit">队伍画面已出现</string>
+    <string name="trigger_miss">Trigger 未命中</string>
+    <string name="trigger_none">尚无识别结果</string>
+    <string name="screenshot_trigger_warning">未检测到选人界面：请确认截图是完整选人画面，且游戏处于横屏。</string>
+
+    <!-- 悬浮面板 -->
+    <string name="panel_switch_my">我方</string>
+    <string name="panel_switch_enemy">对方</string>
+    <string name="panel_close">×</string>
+    <string name="panel_close_desc">关闭悬浮面板</string>
+    <string name="panel_recognizing">正在识别当前画面…</string>
+    <string name="panel_recognize_failed">识别失败：%1$s</string>
+    <string name="panel_busy">正在识别中，请稍候</string>
+    <string name="panel_loading_image">正在读取所选图片…</string>
+
+    <!-- 常见配置（使用率） -->
+    <string name="usage_title_full">%1$s · 常见配置</string>
+    <string name="usage_title_full_mode">%1$s · 常见配置（%2$s）</string>
+    <string name="usage_close">关闭</string>
+    <string name="usage_moves">常见招式</string>
+    <string name="usage_items">常见道具</string>
+    <string name="usage_natures">常见性格</string>
+    <string name="usage_rank">排名</string>
+    <string name="usage_name">名称</string>
+    <string name="usage_percent">使用率</string>
+    <string name="usage_empty">暂无统计数据，请更新资料。</string>
+    <string name="usage_stats_note">使用率统计（本地已更新资料）</string>
+    <string name="usage_season">赛季 %1$s</string>
+    <string name="usage_fallback">注意：暂无%1$s数据，以下为%2$s</string>
+    <string name="usage_open_failed">无法打开常见配置窗口：%1$s</string>
+    <string name="message_close">关闭</string>
+
+    <!-- 截图识别（结果在悬浮窗显示） -->
+    <string name="screenshot_reading">正在读取所选图片…</string>
+    <string name="screenshot_preparing">正在准备识别…</string>
+    <string name="screenshot_preparing_first">正在准备识别核心（含异色/我方模板，首次约 30–90 秒）…</string>
+    <string name="screenshot_recognizing">正在识别 %1$s…</string>
+    <string name="screenshot_bad_image">无法解码所选图片（支持 PNG / JPEG / WebP，不支持 HEIC）</string>
+    <string name="screenshot_empty_image">所选图片为空</string>
+    <string name="screenshot_open_image_failed">无法打开所选图片</string>
+
+    <!-- 通知 -->
+    <string name="notification_channel_name">屏幕捕获</string>
+    <string name="notification_channel_desc">显示悬浮窗运行状态</string>
+    <string name="notification_title">PokeC 悬浮助手</string>
+    <string name="notification_text_idle">点击悬浮气泡查看对方/我方队伍</string>
+    <string name="notification_text_recognizing_screenshot">正在识别所选截图…</string>
+    <string name="notification_text_recognized">识别完成：%1$s</string>
+    <string name="notification_text_no_trigger">未检测到队伍画面</string>
+    <string name="notification_text_recognize_failed">识别失败，请打开悬浮面板重试</string>
+    <string name="notification_action_stop">停止</string>
+
+    <!-- Toast -->
+    <string name="toast_need_overlay">请先授予悬浮窗权限</string>
+    <string name="toast_overlay_denied">悬浮窗权限未授予</string>
+    <string name="toast_not_running">悬浮窗未运行</string>
+    <string name="toast_service_start_failed">无法启动悬浮窗服务：%1$s</string>
+    <string name="toast_projection_denied">未获得屏幕捕获授权</string>
+    <string name="toast_projection_started">悬浮窗已开启，正在返回游戏</string>
+    <string name="toast_projection_stopped">悬浮窗已停止</string>
+    <string name="toast_notification_denied">通知权限未授予；悬浮窗仍可运行</string>
+    <string name="toast_recognize_failed">识别失败：%1$s</string>
+    <string name="toast_recognize_done">识别完成：%1$s</string>
+    <string name="toast_recognize_no_trigger">识别完成，但未检测到选人界面</string>
+    <string name="toast_screenshot_busy">正在识别上一张截图，请稍候</string>
+    <string name="toast_no_picker">未找到可用的文件选择器</string>
+    <string name="toast_screenshot_overlay">识别结果将在悬浮窗显示</string>
+
+    <string name="overlay_bubble_desc">PokeC 悬浮图标：点击查看队伍，长按停止</string>
+</resources>

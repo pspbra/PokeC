@@ -1,0 +1,52 @@
+# ============================================================
+#  PokeC (Android) .gitignore
+#  仓库只放源码、编译输入与文档；APK 打包后挂 GitHub Release。
+# ============================================================
+
+*.iml
+.gradle/
+local.properties
+.idea/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+
+# ---- 预编译 OpenCV SDK（189 MB）不入库 ----
+/third_party/opencv/sdk/
+
+# ---- 原始识别数据不入库 ----
+# data/ 只是解包后的工作副本；数据包 PokeC-data.zip 作为附件挂 GitHub Release，
+# 用户下载后在 App 里「打开数据包」导入。要修改数据时从 Release 取回数据包解压。
+#
+# 注：仓库根目录早期调试时留有从 data/ 复制出来的同名模板副本
+# （Trigger1.jpg / ModeDouble.png 等），与数据包内文件逐字节相同，
+# 不被任何代码或文档引用，同样不入库。
+# 真正要随 APK 发布的是 app/src/main/assets/templates/。
+/data/
+/data.json
+/Champions_Sprite/
+/Trigger.png
+/Trigger2.png
+/Trigger1.jpg
+/Trigger2.jpg
+/ModeDouble.png
+/ModeSingle.png
+/ModeDouble.jpg
+/ModeSingle.jpg
+# 更新模块的翻译脚本缓存（按内容哈希命名，可随时重建）
+/.cache/
+
+# ---- 生成的分发物（挂 Release，不入库）----
+/dist/
+
+# ---- 构建产物 / 下载缓存 ----
+*.zip.part
+
+# ---- 操作系统 / 编辑器 ----
+Thumbs.db
+desktop.ini
+.DS_Store
+*.swp

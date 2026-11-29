@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/panel_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/scrim"
+    android:clickable="true"
+    android:focusable="false">
+
+    <!-- 六只宝可梦正好铺满面板：横屏 3 列 × 2 行，不再滚动。 -->
+    <com.pokec.overlay.ui.TeamBoardView
+        android:id="@+id/panel_team_board"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- 矩形内部右上角只保留“我方/对方”切换按钮；关闭按钮移到矩形外。 -->
+    <TextView
+        android:id="@+id/panel_toggle_team"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="16dp"
+        android:layout_marginEnd="16dp"
+        android:background="@drawable/bg_overlay_button"
+        android:clickable="true"
+        android:focusable="true"
+        android:paddingStart="12dp"
+        android:paddingTop="5dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="5dp"
+        android:text="@string/panel_switch_my"
+        android:textColor="@color/on_accent"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <!-- 识别进度/错误只作为短暂浮层，不占布局空间。 -->
+    <TextView
+        android:id="@+id/panel_status"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="12dp"
+        android:layout_marginBottom="14dp"
+        android:background="@drawable/bg_overlay_status"
+        android:gravity="center"
+        android:maxWidth="560dp"
+        android:paddingStart="14dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="14dp"
+        android:paddingBottom="6dp"
+        android:textColor="@color/on_accent"
+        android:textSize="11sp"
+        android:visibility="gone" />
+
+    <!-- 卡片“常见配置/特性说明”的宿主：随面板一起横屏旋转，不另开竖屏 Dialog。 -->
+    <FrameLayout
+        android:id="@+id/panel_dialog_host"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#99000000"
+        android:clickable="true"
+        android:focusable="false"
+        android:visibility="gone" />
+</FrameLayout>
