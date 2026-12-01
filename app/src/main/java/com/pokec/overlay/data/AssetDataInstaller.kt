@@ -6,8 +6,10 @@ import android.net.Uri
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 /**
@@ -175,6 +177,40 @@ object AssetDataInstaller {
     }
 
     /**
+     * 解压本地 zip 文件（如从 GitHub Release 下载的数据包）到临时目录并校验，**不触碰**当前数据目录。
+     *
+     * 必须在后台线程调用；返回的 [StagedData] 需要交给 [commitStaged] 或 [discardStaged]。
+     *
+     * @param sourceMarker 写入 `data.version` 的来源标记（如 `github:v1.1/PokeC-data.zip`）
+     * @param onProgress (已解压文件数, 总条目数)
+     */
+    fun stageArchiveFile(
+        context: Context,
+        zipFile: File,
+        sourceMarker: String,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+    ): StagedData {
+        if (!zipFile.isFile) throw ImportException("数据包文件不存在")
+        purgeStaging(context)
+        val staging = File(context.cacheDir, STAGING_DIR).apply { mkdirs() }
+        try {
+            val total = countZipFileEntries(zipFile)
+            onProgress?.invoke(0, total)
+            FileInputStream(zipFile).use { input ->
+                extractArchive(input, staging, total, onProgress)
+            }
+
+            val root = stripSingleTopDirectory(staging)
+            val validation = validateRoot(root)
+            if (!validation.ok) throw ImportException(validation.reason)
+            return StagedData(root, staging, validation, zipFile.name, sourceMarker)
+        } catch (t: Throwable) {
+            staging.deleteRecursively()
+            throw t
+        }
+    }
+
+    /**
      * 用已校验的临时目录整体替换当前数据目录，并补齐内置模板。
      *
      * 调用前必须确保识别核心已释放（`EngineBootstrap.unload()`），否则 native
@@ -207,7 +243,7 @@ object AssetDataInstaller {
         discardStaged(staged)
 
         val written = ensureTemplates(context)
-        markerFile(context).writeText("zip:${staged.sourceName}")
+        markerFile(context).writeText(staged.sourceMarker)
         Log.i(
             TAG,
             "数据包导入完成：${staged.validation.entries} 条资料 / " +
@@ -255,6 +291,7 @@ object AssetDataInstaller {
         val stagingRoot: File,
         val validation: Validation,
         val sourceName: String,
+        val sourceMarker: String = "zip:$sourceName",
     )
 
     class ImportException(message: String) : Exception(message)
@@ -303,6 +340,21 @@ object AssetDataInstaller {
         }
         if (done == 0) throw ImportException("数据包是空的")
         onProgress?.invoke(done, total)
+    }
+
+    private fun countZipFileEntries(zipFile: File): Int {
+        return try {
+            ZipFile(zipFile).use { zip ->
+                var count = 0
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    if (!entries.nextElement().isDirectory) ++count
+                }
+                count
+            }
+        } catch (t: Throwable) {
+            throw ImportException("下载的文件不是有效的 zip：${t.message ?: t.javaClass.simpleName}")
+        }
     }
 
     private fun countEntries(resolver: ContentResolver, uri: Uri): Int {

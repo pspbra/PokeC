@@ -10,8 +10,8 @@
     <string name="setup_data_ready">数据已就绪</string>
     <string name="setup_data_ready_from">数据已就绪（来源：%1$s）</string>
     <string name="setup_data_failed">数据准备失败：%1$s</string>
-    <string name="setup_data_missing">尚未导入识别数据。请选择「打开数据包」加载已下载的压缩包，或「构建数据」联网下载。</string>
-    <string name="setup_data_source_note">数据包更快：建议先在电脑上取得数据包 zip，再用「打开数据包」导入。联网构建需要下载全部精灵图与资料，耗时可能长达数十分钟到数小时，且必须保持网络畅通。</string>
+    <string name="setup_data_missing">尚未导入识别数据。请选择「从 GitHub 下载数据包」（推荐）、「打开数据包」导入本地压缩包，或「构建数据」从源站重新抓取。</string>
+    <string name="setup_data_source_note">数据有三种获取方式：从 GitHub Release 下载数据包（最快、最推荐）；打开本地数据包 zip（适合离线传输）；在线构建需要下载全部精灵图与资料，耗时可能长达数十分钟到数小时。</string>
     <string name="setup_data_build_incomplete">构建已结束，但识别数据仍不完整（缺少 data.json 或精灵图）。请检查网络后重试，或改用「打开数据包」。</string>
     <string name="setup_permission_title">权限准备</string>
     <string name="setup_notification_label">通知权限</string>
@@ -36,6 +36,8 @@
     <string name="main_engine_failed_retry">加载失败 · 点按重试</string>
     <string name="main_btn_update_data">构建/更新数据（联网）</string>
     <string name="main_btn_build_data">构建数据（联网下载）</string>
+    <string name="main_btn_github_data">从 GitHub 下载数据包</string>
+    <string name="setup_btn_github_data">从 GitHub 下载数据包（推荐）</string>
     <string name="main_btn_open_data_pack">打开数据包</string>
     <string name="main_btn_screenshot">打开截图并识别</string>
     <string name="main_btn_open_overlay">打开悬浮窗</string>
@@ -47,7 +49,7 @@
     <string name="main_update_title">构建/更新数据</string>
     <string name="main_update_preparing">准备更新…</string>
     <string name="main_update_running">正在处理数据，请稍候…</string>
-    <string name="main_update_data_not_ready">识别数据尚未准备完成，请先打开数据包或构建数据</string>
+    <string name="main_update_data_not_ready">识别数据尚未准备完成，请先从 GitHub 下载数据包、打开本地数据包或构建数据</string>
     <string name="main_update_stop_overlay">更新数据会先停止当前悬浮窗，是否继续？</string>
     <string name="main_update_stop_and_update">停止并继续</string>
     <string name="main_update_running_button">构建中…</string>
@@ -70,10 +72,44 @@
     <string name="data_pack_done_toast">数据包导入完成：%1$d 条资料 / %2$d 个图库目录</string>
     <string name="data_pack_failed">数据包导入失败：%1$s</string>
 
-    <!-- 识别核心 -->
-    <string name="engine_data_missing">尚未导入识别数据，请先「打开数据包」或「构建数据」</string>
+    <!-- GitHub 下载数据包 -->
+    <string name="github_data_title">从 GitHub 下载数据包</string>
+    <string name="github_data_replace_confirm">已存在识别数据，从 GitHub 下载并导入将整体覆盖（data.json 与全部精灵图）。是否继续？</string>
+    <string name="github_data_replace">下载并覆盖</string>
+    <string name="github_data_stop_overlay">从 GitHub 下载并替换数据需要先停止当前悬浮窗，是否继续？</string>
+    <string name="github_data_running_button">正在从 GitHub 下载…</string>
+    <string name="github_data_done">GitHub 数据包已就绪：%1$s</string>
+    <string name="github_data_failed">GitHub 下载失败：%1$s</string>
+    <string name="github_data_done_toast">已从 GitHub 更新数据包：%1$s</string>
+    <string name="github_data_failed_toast">从 GitHub 下载数据失败：%1$s</string>
 
-    <string name="main_hint">识别结果只在悬浮窗显示。开启悬浮窗后进入游戏选人画面，画面出现 Trigger 时会自动识别；也可在主界面选择截图识别。点击气泡查看结果，右上角可切换队伍，矩形右上角的圆形 × 可关闭面板。\n\n“打开数据包”导入本地的数据包 zip（推荐）；“构建/更新数据”联网下载缺失的精灵图并重建资料，第一次从零构建耗时很长。</string>
+    <!-- 版本查看与 GitHub 应用更新 -->
+    <string name="main_status_version">应用版本</string>
+    <string name="main_version_value">v%1$s (%2$d)</string>
+    <string name="main_btn_check_update">检查更新</string>
+    <string name="main_checking_update">检查中…</string>
+    <string name="main_downloading_update">下载更新中…</string>
+    <string name="app_update_title">应用更新</string>
+    <string name="app_update_found_title">发现新版本 %1$s</string>
+    <string name="app_update_found_message">当前版本：v%1$s\n最新版本：%2$s\n安装包：%3$s（%4$s）\n\n更新说明：\n%5$s</string>
+    <string name="app_update_found_no_apk">当前版本：v%1$s\n最新版本：%2$s\n\n该 Release 未附带可直接安装的 APK，可前往 GitHub 页面查看。\n\n更新说明：\n%3$s</string>
+    <string name="app_update_no_notes">（无更新说明）</string>
+    <string name="app_update_download_install">下载并安装</string>
+    <string name="app_update_open_browser">在浏览器打开</string>
+    <string name="app_update_later">稍后再说</string>
+    <string name="app_update_latest">当前已是最新版本（v%1$s）</string>
+    <string name="app_update_check_failed">检查更新失败：%1$s</string>
+    <string name="app_update_download_failed">下载安装包失败：%1$s</string>
+    <string name="app_update_install_permission_title">需要安装权限</string>
+    <string name="app_update_install_permission_msg">安装从 GitHub 下载的更新包需要允许「安装未知应用」权限。授权后返回本页面将自动继续安装。</string>
+    <string name="app_update_install_permission_go">去授权</string>
+    <string name="app_update_install_failed">无法启动安装器：%1$s</string>
+    <string name="app_update_no_browser">未找到可用的浏览器</string>
+
+    <!-- 识别核心 -->
+    <string name="engine_data_missing">尚未导入识别数据，请先「从 GitHub 下载数据包」、「打开数据包」或「构建数据」</string>
+
+    <string name="main_hint">识别结果只在悬浮窗显示。开启悬浮窗后进入游戏选人画面，画面出现 Trigger 时会自动识别；也可在主界面选择截图识别。点击气泡查看结果，右上角可切换队伍，矩形右上角的圆形 × 可关闭面板。\n\n数据有三种来源：“从 GitHub 下载数据包”直接拉取 Release 压缩包（推荐）；“打开数据包”导入本地数据包 zip；“构建/更新数据”联网从源站抓取精灵图并重建资料（第一次从零构建耗时很长）。</string>
     <string name="main_privacy">所有画面仅在本机处理，不上传；仅用于个人学习与非正式对战辅助。</string>
 
     <!-- 队伍页面 -->

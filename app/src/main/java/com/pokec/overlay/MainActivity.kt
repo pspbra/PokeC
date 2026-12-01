@@ -20,8 +20,13 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import com.pokec.overlay.data.AssetDataInstaller
+import com.pokec.overlay.updater.ApkFileProvider
+import com.pokec.overlay.updater.AppUpdateManager
 import com.pokec.overlay.updater.DataUpdateManager
+import com.pokec.overlay.updater.GitHubDataDownloadManager
+import com.pokec.overlay.updater.GitHubReleaseClient
 import com.pokec.overlay.vision.NativeEngineHolder
+import java.io.File
 
 /**
  * 应用入口：
@@ -42,7 +47,13 @@ class MainActivity : Activity() {
     private lateinit var tvMainOverlayPermission: TextView
     private lateinit var tvMainOverlay: TextView
     private lateinit var tvMainEngine: TextView
+    private lateinit var tvMainVersion: TextView
+    private lateinit var btnCheckUpdate: TextView
+    private lateinit var appUpdateStatusGroup: View
+    private lateinit var appUpdateProgress: ProgressBar
+    private lateinit var tvAppUpdateStatus: TextView
     private lateinit var btnStopOverlay: TextView
+    private lateinit var btnGithubData: Button
     private lateinit var btnUpdateData: Button
     private lateinit var btnOpenDataPack: Button
     private lateinit var btnScreenshot: Button
@@ -55,6 +66,7 @@ class MainActivity : Activity() {
     private lateinit var setupProgress: ProgressBar
     private lateinit var tvSetupStage: TextView
     private lateinit var tvSetupError: TextView
+    private lateinit var btnSetupGithubDownload: Button
     private lateinit var btnSetupOpenPack: Button
     private lateinit var btnSetupBuild: Button
     private lateinit var setupPermissionsGroup: View
@@ -64,6 +76,7 @@ class MainActivity : Activity() {
     private lateinit var tvSetupNotificationStatus: TextView
     private lateinit var btnGrantNotification: Button
     private lateinit var btnEnterMain: Button
+    private lateinit var tvSetupVersion: TextView
 
     private val refreshHandler = Handler(Looper.getMainLooper())
     private val refreshRunnable = object : Runnable {
@@ -79,6 +92,13 @@ class MainActivity : Activity() {
     private var importing = false
     private var dataMissingShown = false
     private var lastShownUpdateFinishedAt = 0L
+    private var lastShownGithubDataFinishedAt = 0L
+    private var lastDataTaskType = DataTaskType.None
+    private var lastShownAppCheckAt = 0L
+    private var lastShownAppDownloadAt = 0L
+    private var pendingInstallApk: File? = null
+
+    private enum class DataTaskType { None, Build, Github }
 
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
@@ -109,7 +129,13 @@ class MainActivity : Activity() {
         tvMainOverlayPermission = findViewById(R.id.tv_main_overlay_permission)
         tvMainOverlay = findViewById(R.id.tv_main_overlay)
         tvMainEngine = findViewById(R.id.tv_main_engine)
+        tvMainVersion = findViewById(R.id.tv_main_version)
+        btnCheckUpdate = findViewById(R.id.btn_check_update)
+        appUpdateStatusGroup = findViewById(R.id.app_update_status_group)
+        appUpdateProgress = findViewById(R.id.app_update_progress)
+        tvAppUpdateStatus = findViewById(R.id.tv_app_update_status)
         btnStopOverlay = findViewById(R.id.btn_stop_overlay)
+        btnGithubData = findViewById(R.id.btn_github_data)
         btnUpdateData = findViewById(R.id.btn_update_data)
         btnOpenDataPack = findViewById(R.id.btn_open_data_pack)
         btnScreenshot = findViewById(R.id.btn_screenshot)
@@ -122,6 +148,7 @@ class MainActivity : Activity() {
         setupProgress = findViewById(R.id.setup_progress)
         tvSetupStage = findViewById(R.id.tv_setup_stage)
         tvSetupError = findViewById(R.id.tv_setup_error)
+        btnSetupGithubDownload = findViewById(R.id.btn_setup_github_download)
         btnSetupOpenPack = findViewById(R.id.btn_setup_open_pack)
         btnSetupBuild = findViewById(R.id.btn_setup_build)
         setupPermissionsGroup = findViewById(R.id.setup_permissions_group)
@@ -131,9 +158,20 @@ class MainActivity : Activity() {
         tvSetupNotificationStatus = findViewById(R.id.tv_setup_notification_status)
         btnGrantNotification = findViewById(R.id.btn_grant_notification)
         btnEnterMain = findViewById(R.id.btn_enter_main)
+        tvSetupVersion = findViewById(R.id.tv_setup_version)
+
+        val versionText = getString(
+            R.string.main_version_value,
+            BuildConfig.VERSION_NAME,
+            BuildConfig.VERSION_CODE,
+        )
+        tvMainVersion.text = versionText
+        tvSetupVersion.text = versionText
     }
 
     private fun bindListeners() {
+        btnCheckUpdate.setOnClickListener { checkAppUpdateClicked() }
+        btnGithubData.setOnClickListener { githubDataClicked() }
         btnUpdateData.setOnClickListener { updateDataClicked() }
         btnOpenDataPack.setOnClickListener { openDataPackPicker() }
         btnScreenshot.setOnClickListener { openScreenshotPicker() }
@@ -152,7 +190,8 @@ class MainActivity : Activity() {
 
         btnGrantOverlay.setOnClickListener { openOverlaySettings() }
         btnGrantNotification.setOnClickListener { requestNotificationPermission() }
-        // 向导里的「在线构建数据」与主界面的「构建数据」走同一条路径。
+        // 向导里的「从 GitHub 下载 / 在线构建」与主界面走同一条后台路径。
+        btnSetupGithubDownload.setOnClickListener { githubDataClicked() }
         btnSetupBuild.setOnClickListener { updateDataClicked() }
         btnSetupOpenPack.setOnClickListener { openDataPackPicker() }
         btnEnterMain.setOnClickListener { enterMain() }
@@ -186,13 +225,19 @@ class MainActivity : Activity() {
         renderPermissions()
     }
 
+    private fun isDataTaskRunning(): Boolean =
+        dataPreparing ||
+            importing ||
+            DataUpdateManager.snapshot().running ||
+            GitHubDataDownloadManager.snapshot().running
+
     private fun showMain(startEngine: Boolean) {
         inSetup = false
         setupScroll.visibility = View.GONE
         mainScroll.visibility = View.VISIBLE
         // 更新/导入期间引擎被主动释放，避免抢占内存；结束后由各自的流程 reload。
-        // 数据缺失时不预热：init 会立刻失败，界面改由「打开数据包 / 构建数据」提示。
-        if (startEngine && dataReady && !DataUpdateManager.snapshot().running && !importing) {
+        // 数据缺失时不预热：init 会立刻失败，界面改由「GitHub 下载 / 打开数据包 / 构建数据」提示。
+        if (startEngine && dataReady && !isDataTaskRunning()) {
             EngineBootstrap.start(this)
         }
         renderState()
@@ -226,14 +271,27 @@ class MainActivity : Activity() {
         setupProgress.visibility = View.GONE
         setupPermissionsGroup.visibility = View.GONE
         btnEnterMain.visibility = View.GONE
-        btnSetupOpenPack.visibility = View.VISIBLE
-        btnSetupBuild.visibility = View.VISIBLE
-        btnSetupOpenPack.isEnabled = true
-        btnSetupBuild.isEnabled = true
-        btnSetupOpenPack.alpha = 1f
-        btnSetupBuild.alpha = 1f
+        setSetupButtonsVisible(true)
+        setSetupButtonsEnabled(true)
         tvSetupStage.text = getString(R.string.setup_data_missing)
         tvSetupError.visibility = View.GONE
+    }
+
+    private fun setSetupButtonsVisible(visible: Boolean) {
+        val vis = if (visible) View.VISIBLE else View.GONE
+        btnSetupGithubDownload.visibility = vis
+        btnSetupOpenPack.visibility = vis
+        btnSetupBuild.visibility = vis
+    }
+
+    private fun setSetupButtonsEnabled(enabled: Boolean) {
+        val alpha = if (enabled) 1f else 0.5f
+        btnSetupGithubDownload.isEnabled = enabled
+        btnSetupOpenPack.isEnabled = enabled
+        btnSetupBuild.isEnabled = enabled
+        btnSetupGithubDownload.alpha = alpha
+        btnSetupOpenPack.alpha = alpha
+        btnSetupBuild.alpha = alpha
     }
 
     private fun setDataBusy(busy: Boolean, stage: String) {
@@ -241,10 +299,7 @@ class MainActivity : Activity() {
         if (busy) dataMissingShown = false
         setupPermissionsGroup.visibility = if (busy) View.GONE else setupPermissionsGroup.visibility
         btnEnterMain.visibility = View.GONE
-        btnSetupOpenPack.isEnabled = !busy
-        btnSetupBuild.isEnabled = !busy
-        btnSetupOpenPack.alpha = if (busy) 0.5f else 1f
-        btnSetupBuild.alpha = if (busy) 0.5f else 1f
+        setSetupButtonsEnabled(!busy)
         setupProgress.visibility = if (busy) View.VISIBLE else View.GONE
         setupProgress.isIndeterminate = true
         tvSetupStage.text = stage
@@ -261,32 +316,69 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 向导里跟随「构建数据」的后台任务（在线构建在 DataUpdateManager 里跑，
+     * 向导里跟随「从 GitHub 下载 / 构建数据」的后台任务（任务在 Manager 里跑，
      * 退出界面也不会中断，所以这里只做展示）。
      */
     private fun renderSetupBuildState() {
         if (dataPreparing) return // 导入流程有自己的进度回调，别打架
-        val state = DataUpdateManager.snapshot()
-        if (state.running) {
-            // 只更新展示，不动 dataPreparing（那是导入流程的互斥标记）。
+        val ghState = GitHubDataDownloadManager.snapshot()
+        val buildState = DataUpdateManager.snapshot()
+
+        if (ghState.running || buildState.running) {
+            val runningStatus: String
+            val progressValue: Int
+            val progressMax: Int
+            if (ghState.running) {
+                lastDataTaskType = DataTaskType.Github
+                runningStatus = ghState.status
+                progressValue = ghState.progress
+                progressMax = ghState.max
+            } else {
+                lastDataTaskType = DataTaskType.Build
+                runningStatus = buildState.status
+                progressValue = buildState.done
+                progressMax = buildState.total
+            }
+            // 只更新展示，不动 dataPreparing（那是本地导入流程的互斥标记）。
             setupPermissionsGroup.visibility = View.GONE
             btnEnterMain.visibility = View.GONE
-            btnSetupOpenPack.isEnabled = false
-            btnSetupBuild.isEnabled = false
-            btnSetupOpenPack.alpha = 0.5f
-            btnSetupBuild.alpha = 0.5f
+            setSetupButtonsEnabled(false)
             setupProgress.visibility = View.VISIBLE
-            setupProgress.isIndeterminate = true
-            tvSetupError.visibility = View.GONE
-            tvSetupStage.text = state.status.ifBlank { getString(R.string.main_update_preparing) }
-            if (state.total > 0) {
-                setupProgress.isIndeterminate = false
-                setupProgress.max = state.total
-                setupProgress.progress = state.done.coerceIn(0, state.total)
+            setupProgress.isIndeterminate = progressMax <= 0
+            if (progressMax > 0) {
+                setupProgress.max = progressMax
+                setupProgress.progress = progressValue.coerceIn(0, progressMax)
             }
+            tvSetupError.visibility = View.GONE
+            tvSetupStage.text = runningStatus.ifBlank { getString(R.string.main_update_preparing) }
             return
         }
-        val result = state.result
+
+        val preferGithub = lastDataTaskType == DataTaskType.Github ||
+            (lastDataTaskType == DataTaskType.None && ghState.finishedAt > buildState.finishedAt)
+
+        if (preferGithub && ghState.result != null) {
+            val ghResult = ghState.result
+            if (ghResult.ok) {
+                dataReady = AssetDataInstaller.isDataReady(this)
+                if (dataReady) {
+                    onDataReady()
+                    return
+                }
+                if (ghState.finishedAt == lastShownGithubDataFinishedAt) return
+                lastShownGithubDataFinishedAt = ghState.finishedAt
+                showDataError(IllegalStateException(getString(R.string.setup_data_build_incomplete)))
+                return
+            }
+            setSetupButtonsEnabled(true)
+            setupProgress.visibility = View.GONE
+            if (ghState.finishedAt == lastShownGithubDataFinishedAt) return
+            lastShownGithubDataFinishedAt = ghState.finishedAt
+            showDataError(IllegalStateException(ghResult.summary))
+            return
+        }
+
+        val result = buildState.result
         if (result != null && result.ok) {
             dataReady = AssetDataInstaller.isDataReady(this)
             if (dataReady) {
@@ -295,32 +387,27 @@ class MainActivity : Activity() {
             }
             // 构建报告成功但数据仍不完整：按失败处理，否则界面会停在一个
             // 既没有按钮也没有错误提示的死状态。
-            if (state.finishedAt == lastShownUpdateFinishedAt) return
-            lastShownUpdateFinishedAt = state.finishedAt
+            if (buildState.finishedAt == lastShownUpdateFinishedAt) return
+            lastShownUpdateFinishedAt = buildState.finishedAt
             showDataError(IllegalStateException(getString(R.string.setup_data_build_incomplete)))
             return
         }
         if (result != null && !result.ok) {
-            btnSetupOpenPack.isEnabled = true
-            btnSetupBuild.isEnabled = true
-            btnSetupOpenPack.alpha = 1f
-            btnSetupBuild.alpha = 1f
+            setSetupButtonsEnabled(true)
             setupProgress.visibility = View.GONE
-            if (state.finishedAt == lastShownUpdateFinishedAt) return
-            lastShownUpdateFinishedAt = state.finishedAt
+            if (buildState.finishedAt == lastShownUpdateFinishedAt) return
+            lastShownUpdateFinishedAt = buildState.finishedAt
             showDataError(IllegalStateException(result.summary))
             return
         }
         if (!dataReady) {
-            // 首次进入且没数据：不要每 500 ms 重建一次「未导入」状态；但构建失败后
+            // 首次进入且没数据：不要每 500 ms 重建一次「未导入」状态；但任务失败后
             // 要能把错误清掉、恢复成可重试的状态。
             if (!dataMissingShown) {
-                if (DataUpdateManager.snapshot().result == null) {
+                if (buildState.result == null && ghState.result == null) {
                     showDataMissing()
                 } else {
-                    // 已失败过：保留错误文本，只确保按钮可点。
-                    btnSetupOpenPack.isEnabled = true
-                    btnSetupBuild.isEnabled = true
+                    setSetupButtonsEnabled(true)
                 }
             }
         }
@@ -340,8 +427,7 @@ class MainActivity : Activity() {
             getString(R.string.setup_data_ready)
         }
         tvSetupError.visibility = View.GONE
-        btnSetupOpenPack.visibility = View.GONE
-        btnSetupBuild.visibility = View.GONE
+        setSetupButtonsVisible(false)
         setupPermissionsGroup.visibility = View.VISIBLE
         btnEnterMain.visibility = View.VISIBLE
         renderPermissions()
@@ -356,12 +442,8 @@ class MainActivity : Activity() {
             t.message ?: t.javaClass.simpleName,
         )
         tvSetupError.visibility = View.VISIBLE
-        btnSetupOpenPack.visibility = View.VISIBLE
-        btnSetupBuild.visibility = View.VISIBLE
-        btnSetupOpenPack.isEnabled = true
-        btnSetupBuild.isEnabled = true
-        btnSetupOpenPack.alpha = 1f
-        btnSetupBuild.alpha = 1f
+        setSetupButtonsVisible(true)
+        setSetupButtonsEnabled(true)
     }
 
     // ------------------------------------------------------------------
@@ -369,8 +451,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------
 
     private fun openDataPackPicker() {
-        if (dataPreparing) return
-        if (DataUpdateManager.snapshot().running) {
+        if (isDataTaskRunning()) {
             toast(getString(R.string.main_update_running))
             return
         }
@@ -486,7 +567,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 主界面的导入进度（复用「更新数据」下方的状态区）。 */
+    /** 主界面的导入进度（复用数据区下方的状态区）。 */
     private fun renderImportState(running: Boolean, status: String) {
         importing = running
         if (running) {
@@ -495,19 +576,23 @@ class MainActivity : Activity() {
             updateProgress.isIndeterminate = true
             tvUpdateStatus.setTextColor(getColor(R.color.text_secondary))
             tvUpdateStatus.text = status
-            btnUpdateData.isEnabled = false
-            btnUpdateData.alpha = 0.6f
-            btnOpenDataPack.isEnabled = false
-            btnOpenDataPack.alpha = 0.6f
+            setDataButtonsEnabled(false)
             setMainActionsEnabled(false)
             return
         }
         updateStatusGroup.visibility = View.GONE
-        btnUpdateData.isEnabled = true
-        btnUpdateData.alpha = 1f
-        btnOpenDataPack.isEnabled = true
-        btnOpenDataPack.alpha = 1f
+        setDataButtonsEnabled(true)
         setMainActionsEnabled(true)
+    }
+
+    private fun setDataButtonsEnabled(enabled: Boolean) {
+        val alpha = if (enabled) 1f else 0.6f
+        btnGithubData.isEnabled = enabled
+        btnOpenDataPack.isEnabled = enabled
+        btnUpdateData.isEnabled = enabled
+        btnGithubData.alpha = alpha
+        btnOpenDataPack.alpha = alpha
+        btnUpdateData.alpha = alpha
     }
 
     private fun renderPermissions() {
@@ -550,18 +635,68 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------------
+    // 从 GitHub Release 下载数据包
+    // ------------------------------------------------------------------
+
+    private fun githubDataClicked() {
+        if (isDataTaskRunning()) {
+            toast(getString(R.string.main_update_running))
+            return
+        }
+        if (AssetDataInstaller.isDataReady(this)) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.github_data_title)
+                .setMessage(R.string.github_data_replace_confirm)
+                .setPositiveButton(R.string.github_data_replace) { _, _ ->
+                    confirmStopOverlayThenGithubData()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+            return
+        }
+        confirmStopOverlayThenGithubData()
+    }
+
+    private fun confirmStopOverlayThenGithubData() {
+        if (CaptureState.serviceRunning) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.github_data_title)
+                .setMessage(R.string.github_data_stop_overlay)
+                .setPositiveButton(R.string.main_update_stop_and_update) { _, _ ->
+                    CaptureState.stopCapture()
+                    refreshHandler.postDelayed(
+                        { startGithubDataDownload() },
+                        STOP_SETTLE_MS,
+                    )
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+            return
+        }
+        startGithubDataDownload()
+    }
+
+    private fun startGithubDataDownload() {
+        lastDataTaskType = DataTaskType.Github
+        if (!GitHubDataDownloadManager.start(this)) {
+            toast(getString(R.string.main_update_running))
+            return
+        }
+        renderState()
+    }
+
+    // ------------------------------------------------------------------
     // 在线构建数据
     // ------------------------------------------------------------------
 
     private fun updateDataClicked() {
-        if (dataPreparing || importing) return
-        if (DataUpdateManager.snapshot().running) {
+        if (isDataTaskRunning()) {
             toast(getString(R.string.main_update_running))
             return
         }
 
         // 在线构建从零开始要下载全部精灵图与资料，耗时以小时计——先把预期说清楚，
-        // 并给出「打开数据包」这条快得多的替代路径。
+        // 并给出「从 GitHub 下载 / 打开数据包」这两条快得多的替代路径。
         AlertDialog.Builder(this)
             .setTitle(R.string.main_build_title)
             .setMessage(R.string.main_build_confirm)
@@ -591,6 +726,7 @@ class MainActivity : Activity() {
     }
 
     private fun startDataUpdate() {
+        lastDataTaskType = DataTaskType.Build
         if (!DataUpdateManager.start(this)) {
             toast(getString(R.string.main_update_running))
             return
@@ -599,42 +735,70 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 更新状态轮询：按钮文字/进度条/结果摘要。更新在后台线程继续，
+     * 更新状态轮询：按钮文字/进度条/结果摘要。任务在后台线程继续，
      * Activity 重建或退到后台不会中断任务。
      */
     private fun renderUpdateState() {
-        val state = DataUpdateManager.snapshot()
-        val result = state.result
-        if (state.running) {
-            updateStatusGroup.visibility = View.VISIBLE
-            updateProgress.visibility = View.VISIBLE
-            if (state.total > 0) {
-                updateProgress.isIndeterminate = false
-                updateProgress.max = state.total
-                updateProgress.progress = state.done.coerceIn(0, state.total)
-            } else {
-                updateProgress.isIndeterminate = true
-            }
-            tvUpdateStatus.setTextColor(getColor(R.color.text_secondary))
-            tvUpdateStatus.text = state.status.ifBlank {
-                getString(R.string.main_update_preparing)
-            }
-            btnUpdateData.isEnabled = false
-            btnUpdateData.alpha = 0.6f
-            btnUpdateData.text = getString(R.string.main_update_running_button)
-            btnOpenDataPack.isEnabled = false
-            btnOpenDataPack.alpha = 0.6f
+        if (importing) return
+
+        val ghState = GitHubDataDownloadManager.snapshot()
+        val buildState = DataUpdateManager.snapshot()
+
+        if (ghState.running) {
+            lastDataTaskType = DataTaskType.Github
+            showMainDataProgress(ghState.progress, ghState.max, ghState.status)
+            btnGithubData.text = getString(R.string.github_data_running_button)
+            btnUpdateData.text = getString(R.string.main_btn_update_data)
+            setDataButtonsEnabled(false)
             setMainActionsEnabled(false)
             return
         }
 
-        btnUpdateData.isEnabled = true
-        btnUpdateData.alpha = 1f
+        if (buildState.running) {
+            lastDataTaskType = DataTaskType.Build
+            showMainDataProgress(buildState.done, buildState.total, buildState.status)
+            btnGithubData.text = getString(R.string.main_btn_github_data)
+            btnUpdateData.text = getString(R.string.main_update_running_button)
+            setDataButtonsEnabled(false)
+            setMainActionsEnabled(false)
+            return
+        }
+
+        btnGithubData.text = getString(R.string.main_btn_github_data)
         btnUpdateData.text = getString(R.string.main_btn_update_data)
-        btnOpenDataPack.isEnabled = true
-        btnOpenDataPack.alpha = 1f
+        setDataButtonsEnabled(true)
         setMainActionsEnabled(true)
 
+        val preferGithub = lastDataTaskType == DataTaskType.Github ||
+            (lastDataTaskType == DataTaskType.None && ghState.finishedAt > buildState.finishedAt)
+
+        if (preferGithub && ghState.result != null) {
+            val ghResult = ghState.result
+            updateStatusGroup.visibility = View.VISIBLE
+            updateProgress.visibility = View.GONE
+            tvUpdateStatus.setTextColor(
+                getColor(if (ghResult.ok) R.color.green else R.color.red),
+            )
+            tvUpdateStatus.text = if (ghResult.ok) {
+                getString(R.string.github_data_done, ghResult.summary)
+            } else {
+                getString(R.string.github_data_failed, ghResult.summary)
+            }
+            if (ghState.finishedAt != lastShownGithubDataFinishedAt) {
+                lastShownGithubDataFinishedAt = ghState.finishedAt
+                toast(
+                    if (ghResult.ok) {
+                        getString(R.string.github_data_done_toast, ghResult.summary)
+                    } else {
+                        getString(R.string.github_data_failed_toast, ghResult.summary)
+                    },
+                )
+                dataReady = AssetDataInstaller.isDataReady(this)
+            }
+            return
+        }
+
+        val result = buildState.result
         if (result == null) {
             updateStatusGroup.visibility = View.GONE
             return
@@ -650,8 +814,8 @@ class MainActivity : Activity() {
         } else {
             getString(R.string.main_update_failed, result.summary)
         }
-        if (state.finishedAt != lastShownUpdateFinishedAt) {
-            lastShownUpdateFinishedAt = state.finishedAt
+        if (buildState.finishedAt != lastShownUpdateFinishedAt) {
+            lastShownUpdateFinishedAt = buildState.finishedAt
             toast(
                 if (result.ok) {
                     getString(R.string.main_update_done_toast)
@@ -662,6 +826,20 @@ class MainActivity : Activity() {
             // 主界面发起构建后数据可能刚齐全；向导场景由 renderSetupBuildState 处理。
             dataReady = AssetDataInstaller.isDataReady(this)
         }
+    }
+
+    private fun showMainDataProgress(done: Int, total: Int, status: String) {
+        updateStatusGroup.visibility = View.VISIBLE
+        updateProgress.visibility = View.VISIBLE
+        if (total > 0) {
+            updateProgress.isIndeterminate = false
+            updateProgress.max = total
+            updateProgress.progress = done.coerceIn(0, total)
+        } else {
+            updateProgress.isIndeterminate = true
+        }
+        tvUpdateStatus.setTextColor(getColor(R.color.text_secondary))
+        tvUpdateStatus.text = status.ifBlank { getString(R.string.main_update_preparing) }
     }
 
     private fun setMainActionsEnabled(enabled: Boolean) {
@@ -679,7 +857,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------
 
     private fun openScreenshotPicker() {
-        if (DataUpdateManager.snapshot().running) {
+        if (isDataTaskRunning()) {
             toast(getString(R.string.main_update_running))
             return
         }
@@ -730,7 +908,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------
 
     private fun openOverlayClicked() {
-        if (DataUpdateManager.snapshot().running) {
+        if (isDataTaskRunning()) {
             toast(getString(R.string.main_update_running))
             return
         }
@@ -779,6 +957,213 @@ class MainActivity : Activity() {
 
             REQUEST_PICK_SCREENSHOT -> handlePickedScreenshot(resultCode, data)
             REQUEST_PICK_DATA_PACK -> handlePickedDataPack(resultCode, data)
+            REQUEST_UNKNOWN_APP_SOURCES -> {
+                val apk = pendingInstallApk
+                if (apk != null && packageManager.canRequestPackageInstalls()) {
+                    installDownloadedApk(apk)
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 应用版本检查与 GitHub 自更新
+    // ------------------------------------------------------------------
+
+    private fun checkAppUpdateClicked() {
+        val state = AppUpdateManager.snapshot()
+        if (state.checking || state.downloading) return
+        if (!AppUpdateManager.checkUpdate()) return
+        renderAppUpdateState()
+    }
+
+    private fun renderAppUpdateState() {
+        val state = AppUpdateManager.snapshot()
+        btnCheckUpdate.isEnabled = !state.checking && !state.downloading
+        btnCheckUpdate.alpha = if (btnCheckUpdate.isEnabled) 1f else 0.5f
+        btnCheckUpdate.text = getString(
+            when {
+                state.checking -> R.string.main_checking_update
+                state.downloading -> R.string.main_downloading_update
+                else -> R.string.main_btn_check_update
+            },
+        )
+
+        if (state.checking || state.downloading) {
+            appUpdateStatusGroup.visibility = View.VISIBLE
+            appUpdateProgress.visibility = View.VISIBLE
+            if (state.downloading && state.max > 0) {
+                appUpdateProgress.isIndeterminate = false
+                appUpdateProgress.max = state.max
+                appUpdateProgress.progress = state.progress.coerceIn(0, state.max)
+            } else {
+                appUpdateProgress.isIndeterminate = true
+            }
+            tvAppUpdateStatus.setTextColor(getColor(R.color.text_secondary))
+            tvAppUpdateStatus.text = state.status
+        } else {
+            val dl = state.downloadResult
+            if (dl != null && !dl.ok && state.downloadFinishedAt != 0L) {
+                appUpdateStatusGroup.visibility = View.VISIBLE
+                appUpdateProgress.visibility = View.GONE
+                tvAppUpdateStatus.setTextColor(getColor(R.color.red))
+                tvAppUpdateStatus.text = getString(R.string.app_update_download_failed, dl.error)
+            } else {
+                appUpdateStatusGroup.visibility = View.GONE
+            }
+        }
+
+        val check = state.checkResult
+        if (check != null && state.checkFinishedAt != 0L && state.checkFinishedAt != lastShownAppCheckAt) {
+            lastShownAppCheckAt = state.checkFinishedAt
+            handleAppCheckResult(check)
+        }
+
+        val download = state.downloadResult
+        if (download != null &&
+            state.downloadFinishedAt != 0L &&
+            state.downloadFinishedAt != lastShownAppDownloadAt
+        ) {
+            lastShownAppDownloadAt = state.downloadFinishedAt
+            if (download.ok && download.apkFile != null) {
+                installDownloadedApk(download.apkFile)
+            } else if (!download.ok) {
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.app_update_title)
+                    .setMessage(getString(R.string.app_update_download_failed, download.error))
+                    .setPositiveButton(R.string.app_update_open_browser) { _, _ ->
+                        openUrlInBrowser(
+                            state.checkResult?.release?.htmlUrl ?: GitHubReleaseClient.RELEASES_PAGE_URL,
+                        )
+                    }
+                    .setNegativeButton(android.R.string.ok, null)
+                    .show()
+            }
+        }
+    }
+
+    private fun handleAppCheckResult(check: AppUpdateManager.CheckResult) {
+        if (!check.ok) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.app_update_title)
+                .setMessage(getString(R.string.app_update_check_failed, check.error))
+                .setPositiveButton(R.string.app_update_open_browser) { _, _ ->
+                    openUrlInBrowser(GitHubReleaseClient.RELEASES_PAGE_URL)
+                }
+                .setNegativeButton(android.R.string.ok, null)
+                .show()
+            return
+        }
+
+        val release = check.release
+        if (!check.hasUpdate || release == null) {
+            toast(getString(R.string.app_update_latest, check.currentVersion))
+            return
+        }
+
+        val tag = release.tagName.ifEmpty { release.name }
+        val notes = release.body.trim().let { raw ->
+            when {
+                raw.isEmpty() -> getString(R.string.app_update_no_notes)
+                raw.length > 800 -> raw.take(800) + "\n…"
+                else -> raw
+            }
+        }
+        val apk = check.apkAsset
+        val builder = AlertDialog.Builder(this)
+            .setTitle(getString(R.string.app_update_found_title, tag))
+            .setNeutralButton(R.string.app_update_later, null)
+
+        if (apk != null) {
+            val sizeText = GitHubReleaseClient.formatBytes(apk.size)
+            builder.setMessage(
+                getString(
+                    R.string.app_update_found_message,
+                    check.currentVersion,
+                    tag,
+                    apk.name,
+                    sizeText,
+                    notes,
+                ),
+            )
+            builder.setPositiveButton(R.string.app_update_download_install) { _, _ ->
+                AppUpdateManager.downloadApk(this, release, apk)
+                renderAppUpdateState()
+            }
+            builder.setNegativeButton(R.string.app_update_open_browser) { _, _ ->
+                openUrlInBrowser(release.htmlUrl)
+            }
+        } else {
+            builder.setMessage(
+                getString(
+                    R.string.app_update_found_no_apk,
+                    check.currentVersion,
+                    tag,
+                    notes,
+                ),
+            )
+            builder.setPositiveButton(R.string.app_update_open_browser) { _, _ ->
+                openUrlInBrowser(release.htmlUrl)
+            }
+        }
+        builder.show()
+    }
+
+    private fun installDownloadedApk(apkFile: File) {
+        if (!apkFile.isFile) return
+        if (!packageManager.canRequestPackageInstalls()) {
+            pendingInstallApk = apkFile
+            AlertDialog.Builder(this)
+                .setTitle(R.string.app_update_install_permission_title)
+                .setMessage(R.string.app_update_install_permission_msg)
+                .setPositiveButton(R.string.app_update_install_permission_go) { _, _ ->
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName"),
+                    )
+                    try {
+                        startActivityForResult(intent, REQUEST_UNKNOWN_APP_SOURCES)
+                    } catch (t: Throwable) {
+                        toast(
+                            getString(
+                                R.string.app_update_install_failed,
+                                t.message ?: t.javaClass.simpleName,
+                            ),
+                        )
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel) { _, _ ->
+                    pendingInstallApk = null
+                }
+                .show()
+            return
+        }
+
+        pendingInstallApk = null
+        val contentUri = ApkFileProvider.uriFor(this, apkFile)
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(installIntent)
+        } catch (t: Throwable) {
+            toast(
+                getString(
+                    R.string.app_update_install_failed,
+                    t.message ?: t.javaClass.simpleName,
+                ),
+            )
+        }
+    }
+
+    private fun openUrlInBrowser(url: String) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            toast(getString(R.string.app_update_no_browser))
         }
     }
 
@@ -825,14 +1210,18 @@ class MainActivity : Activity() {
     private fun renderState() {
         if (inSetup) {
             renderPermissions()
-            // 数据来源可能是「构建数据」：构建在后台跑，进度与结果都要在向导里体现。
-            // 导入有自己的进度回调（updateDataProgress），这里只跟随在线构建。
-            if (DataUpdateManager.snapshot().running || !dataReady) {
+            // 数据来源可能是「GitHub 下载」或「构建数据」：都在后台跑，进度与结果都要在向导里体现。
+            // 本地导入有自己的进度回调（updateDataProgress），这里跟随上述两个后台任务。
+            if (DataUpdateManager.snapshot().running ||
+                GitHubDataDownloadManager.snapshot().running ||
+                !dataReady
+            ) {
                 renderSetupBuildState()
             }
             return
         }
         renderUpdateState()
+        renderAppUpdateState()
 
         val overlayGranted = Settings.canDrawOverlays(this)
         tvMainOverlayPermission.text = getString(
@@ -910,6 +1299,7 @@ class MainActivity : Activity() {
         const val REQUEST_NOTIFICATIONS = 101
         const val REQUEST_PICK_SCREENSHOT = 102
         const val REQUEST_PICK_DATA_PACK = 103
+        const val REQUEST_UNKNOWN_APP_SOURCES = 104
         const val REFRESH_INTERVAL_MS = 500L
         const val STOP_SETTLE_MS = 800L
     }

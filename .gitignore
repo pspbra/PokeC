@@ -45,6 +45,11 @@ captures/
 # ---- 构建产物 / 下载缓存 ----
 *.zip.part
 
+# ---- 签名密钥与配置（绝不入库）----
+*.jks
+*.keystore
+keystore.properties
+
 # ---- 操作系统 / 编辑器 ----
 Thumbs.db
 desktop.ini
