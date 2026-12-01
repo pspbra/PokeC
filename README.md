@@ -19,9 +19,9 @@
 - **模式判别**：单打（选 3 只）/ 双打（选 4 只）由模板自动判定；
   分数不足时只报「画面已出现」，不判模式。
 - **形态归一**：Mega / 地区形态等有独立资料才单列，否则归一到本体。
-- **两种取数方式**：用「打开数据包」导入本地 zip（快），或用「构建数据」
-  联网下载（慢，首次可能数十分钟到数小时）。
+- **三种取数方式**：从 GitHub Release 直接下载数据包（推荐、自动校验导入）、用「打开数据包」导入本地 zip，或用「构建数据」联网抓取（慢，首次可能数十分钟到数小时）。
 - **数据更新**：联网构建是增量式的——已存在的精灵图跳过、失败条目保留旧数据。
+- **版本查看与更新**：主界面显示当前版本号，支持检查 GitHub Release 新版本并应用内下载安装。
 - **免 Google 服务**：纯 Framework，无 AndroidX / Google Play 依赖。
 
 ## 目录结构
@@ -39,7 +39,7 @@
 │   │   ├── OverlayBubble/Panel    悬浮气泡与队伍面板
 │   │   ├── data/                  数据导入与查询
 │   │   ├── ui/                    卡片、面板、对话框
-│   │   ├── updater/               联网构建数据
+│   │   ├── updater/               联网构建数据、GitHub Release 数据下载与应用自更新
 │   │   └── vision/                JNI 封装
 │   └── res/                       布局、样式、图标
 ├── third_party/opencv/            OpenCV 的 LICENSE；SDK 本体**不入库**（见下文「OpenCV SDK」）
@@ -61,17 +61,18 @@
 ## 数据从哪来
 
 **APK 不内置识别数据**，只带 8 张识别模板。`data.json` 与精灵图库需要用户自己提供，
-首次启动的向导里有两个按钮：
+首次启动的向导里有三个按钮：
 
 | 方式 | 做法 | 耗时 |
 |---|---|---|
-| **打开数据包**（推荐） | 从 GitHub Release 下载 `PokeC-data.zip` 并传进手机，点按钮选中它 | 几秒 |
+| **从 GitHub 下载数据包**（推荐） | 应用内直接拉取 GitHub Release 中的 `PokeC-data*.zip` 并校验导入 | 几秒～十几秒 |
+| **打开数据包** | 手动取得 `PokeC-data.zip` 并传进手机，点按钮选中它 | 几秒 |
 | **构建数据** | 联网从 52poke / PokéChamp / PokéAPI 抓取全部素材 | 数十分钟到数小时 |
 
 导入时先在缓存里解压并校验（`data.json` 能否解析、精灵图目录是否为空），
 通过后才整体替换现有数据；失败会保留原数据。
 
-**数据包不进仓库**，作为附件随 GitHub Release 发布（文件名形如 `PokeC-data-<date>.zip`）。
+数据包随 GitHub Release 发布（文件名形如 `PokeC-data-<date>.zip`）。
 结构如下，`data.json` 与 `Champions_Sprite/` 必须位于 zip 根目录，模板可选：
 
 ```text
@@ -111,34 +112,10 @@ PokeC-data.zip
 > 已放行 Gradle；若 CMake/Ninja 在中文路径下报错，把整个项目复制到纯 ASCII
 > 路径（如 `C:\dev\PokeC`）再构建。
 
-### 修改识别数据
 
-数据包不在仓库里。先从 GitHub Release 下载 `PokeC-data.zip`（或用本机 `dist/` 里
-的那份），解压得到 `data/`，改完再重新打包：
-
-```powershell
-# 1) 解压（zip 根目录直接是 data.json / Champions_Sprite/ / 模板）
-Expand-Archive dist\PokeC-data.zip data
-
-# 2) 修改 data/ 下的 data.json / 精灵图 / 模板
-
-# 3) 重新打包成 dist\PokeC-data.zip：把 data/ 里的内容压成一个 zip，
-#    data.json 必须位于 zip 根目录（资源管理器「发送到 → 压缩文件夹」或 7-Zip 均可）
-#    注意：不要把 data 文件夹本身套进去，data.json 不能多套一层 data/
-#    装了 Python 的话，也可以用下面这一行代替手动压缩（没有 Python 就跳过）：
-python -c "import zipfile,pathlib;d=pathlib.Path('data');assert (d/'data.json').is_file(),'data/data.json not found: unzip the data pack into data/ first';z=zipfile.ZipFile('dist/PokeC-data.zip','w',zipfile.ZIP_DEFLATED);[z.write(p,p.relative_to(d).as_posix()) for p in d.rglob('*') if p.is_file() and not any(s.startswith('.') for s in p.relative_to(d).parts)];z.close();print(len(z.namelist()),'entries')"
-
-# 4) 若动过 8 张模板，把它们复制到 app\src\main\assets\templates\ 后重新构建 APK
-```
-
-导入与就绪判定都基于文件实际内容（不看版本号），所以不需要改任何常量；
-分发新的数据包给用户后，他们重新导入即可。
 
 ## 安装与使用
 
-```powershell
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
 
 需要三项权限：悬浮窗、通知（Android 13+）、录屏（每次打开悬浮窗都要确认）。
 
@@ -161,28 +138,15 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 发布
 
-发行 APK 挂到 GitHub Release（不要提交进仓库）。正式包必须**签名**——未签名的 APK
-无法安装：
-
-```powershell
-./gradlew.bat :app:assembleRelease
-# 产物：app/build/outputs/apk/release/app-release-unsigned.apk
-
-# 签名（keystore 与密码不要提交进仓库）
-apksigner sign --ks <keystore.jks> --out PokeC-<version>.apk `
-  app/build/outputs/apk/release/app-release-unsigned.apk
-apksigner verify --print-certs PokeC-<version>.apk
-```
-
-上传附件清单：
+清单：
 
 | 附件 | 说明 |
 |---|---|
-| `PokeC-<version>.apk` | 签名后的安装包（不含识别数据） |
-| `PokeC-data-<date>.zip` | 按「修改识别数据」打包的数据包，供用户「打开数据包」导入 |
+| `PokeC-<version>.apk` | 签名后的正式 Release 安装包（不含识别数据，供安装及应用内自更新） |
+| `PokeC-data-<date>.zip` | 按「修改识别数据」打包的数据包，供应用内「从 GitHub 下载数据包」或「打开数据包」导入 |
 | `third_party/opencv/LICENSE` | Apache-2.0 静态链接的合规要求 |
 
-> 数据包和 APK 分开挂，只更新资料时用户不用重装应用。
+> 数据包和 APK 分开挂，只更新资料时用户不用重装应用；应用内「从 GitHub 下载数据包」会自动查找最新包含数据的 Release。
 
 ## 许可与免责
 
