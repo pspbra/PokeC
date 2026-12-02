@@ -100,9 +100,13 @@ class CaptureOverlayService : Service() {
     @Volatile
     private var lastAutoCheckMs = 0L
 
-    /** 复用一帧的 DirectByteBuffer；帧线程写入、销毁时释放。 */
+    /** 复用一小块 Trigger ROI 的 DirectByteBuffer（约 300 KB），避免常驻整帧缓冲。 */
     @Volatile
-    private var recognitionBuffer: ByteBuffer? = null
+    private var triggerRoiBuffer: ByteBuffer? = null
+
+    /** Trigger 命中后标记下一帧抓取一次完整画面用于识别，识别完即释放整帧缓冲。 */
+    @Volatile
+    private var pendingFullRecognize = false
 
     private var lastOutcome: RecognitionOutcome? = null
     private var lastPokedex: PokedexRepository? = null
@@ -207,7 +211,8 @@ class CaptureOverlayService : Service() {
         mainHandler.removeCallbacksAndMessages(null)
         frameThread.quitSafely()
         recognizerThread.quitSafely()
-        recognitionBuffer = null
+        triggerRoiBuffer = null
+        pendingFullRecognize = false
         screenshotBusy.set(false)
         autoCheckBusy.set(false)
         recognitionBusy.set(false)
@@ -363,6 +368,7 @@ class CaptureOverlayService : Service() {
             recognitionBusy.set(false)
             autoCheckBusy.set(false)
             autoArmed = true
+            pendingFullRecognize = false
             lastAutoCheckMs = 0L
             panelOpen = false
 
@@ -385,17 +391,21 @@ class CaptureOverlayService : Service() {
         @Suppress("DEPRECATION")
         display.getRealMetrics(metrics)
 
+        val (width, height, captureDpi) = computeCaptureDimensions(
+            rawWidth = metrics.widthPixels,
+            rawHeight = metrics.heightPixels,
+            rawDpi = metrics.densityDpi,
+        )
+
         if (virtualDisplay != null &&
-            metrics.widthPixels == currentWidth &&
-            metrics.heightPixels == currentHeight
+            width == currentWidth &&
+            height == currentHeight
         ) {
             return
         }
 
         releaseVirtualDisplay()
 
-        val width = metrics.widthPixels
-        val height = metrics.heightPixels
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         reader.setOnImageAvailableListener({ r -> onImageAvailable(r) }, frameHandler)
         imageReader = reader
@@ -404,7 +414,7 @@ class CaptureOverlayService : Service() {
             "PokeC-Capture",
             width,
             height,
-            metrics.densityDpi,
+            captureDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             reader.surface,
             null,
@@ -415,7 +425,30 @@ class CaptureOverlayService : Service() {
         currentHeight = height
         CaptureState.frameWidth = width
         CaptureState.frameHeight = height
-        Log.i(TAG, "VirtualDisplay ${width}x$height @${metrics.densityDpi}dpi")
+        Log.i(TAG, "VirtualDisplay ${width}x$height @${captureDpi}dpi (raw ${metrics.widthPixels}x${metrics.heightPixels})")
+    }
+
+    /**
+     * 高分屏等比缩放到长边 <= 1920（2688×1216 基准机保持原分辨率），
+     * 由系统合成器直接下采样，显著减少 GraphicBuffer 与像素拷贝内存。
+     */
+    private fun computeCaptureDimensions(
+        rawWidth: Int,
+        rawHeight: Int,
+        rawDpi: Int,
+    ): Triple<Int, Int, Int> {
+        if (rawWidth == 2688 && rawHeight == 1216) {
+            return Triple(rawWidth, rawHeight, rawDpi)
+        }
+        val maxDim = maxOf(rawWidth, rawHeight)
+        if (maxDim <= 1920) {
+            return Triple(rawWidth, rawHeight, rawDpi)
+        }
+        val scale = 1920.0 / maxDim
+        val width = ((rawWidth * scale).toInt() and 1.inv()).coerceAtLeast(2)
+        val height = ((rawHeight * scale).toInt() and 1.inv()).coerceAtLeast(2)
+        val dpi = (rawDpi * scale).toInt().coerceAtLeast(1)
+        return Triple(width, height, dpi)
     }
 
     private fun onImageAvailable(reader: ImageReader) {
@@ -444,25 +477,46 @@ class CaptureOverlayService : Service() {
     /**
      * 只在“面板关闭 + 无截图/识别任务”时做周期 Trigger 检测。气泡位于左上角，
      * 不覆盖 Trigger/槽位 ROI，因此无需隐藏气泡取帧。
+     *
+     * 平时每 500ms 仅拷贝约 300 KB 的 Trigger ROI 像素；仅当 Trigger 命中并置位
+     * [pendingFullRecognize] 时，才临时抓取一帧完整画面执行识别并随用随放。
      */
     private fun maybeScheduleAutoCheck(image: Image) {
         if (projection == null || stopping || panelOpen) return
         if (recognitionBusy.get() || screenshotBusy.get() || autoCheckBusy.get()) return
         // 模板未就绪时不占用识别线程/阻塞截图任务；由 EngineBootstrap 负责预热。
         if (!NativeEngineHolder.isInitialized()) return
+
+        if (pendingFullRecognize) {
+            pendingFullRecognize = false
+            val fullFrame = try {
+                copyFullFrameTransient(image)
+            } catch (t: Throwable) {
+                Log.e(TAG, "复制全量识别帧失败", t)
+                null
+            }
+            if (fullFrame == null) {
+                autoArmed = true
+                return
+            }
+            recognitionBusy.set(true)
+            recognizerHandler.post { runFullRecognition(fullFrame) }
+            return
+        }
+
         val now = SystemClock.elapsedRealtime()
         if (now - lastAutoCheckMs < AUTO_CHECK_INTERVAL_MS) return
 
-        val frame = try {
-            copyFrame(image)
+        val roiFrame = try {
+            copyTriggerRoi(image)
         } catch (t: Throwable) {
-            Log.e(TAG, "复制 Trigger 检测帧失败", t)
+            Log.e(TAG, "复制 Trigger ROI 失败", t)
             null
         } ?: return
 
         lastAutoCheckMs = now
         autoCheckBusy.set(true)
-        recognizerHandler.post { runAutoTriggerCheck(frame) }
+        recognizerHandler.post { runAutoTriggerCheck(roiFrame) }
     }
 
     // ------------------------------------------------------------------
@@ -695,48 +749,63 @@ class CaptureOverlayService : Service() {
         val height: Int,
     )
 
+    private class RoiFrameCopy(
+        val buffer: ByteBuffer,
+        val rowStride: Int,
+        val pixelStride: Int,
+        val roiWidth: Int,
+        val roiHeight: Int,
+        val fullWidth: Int,
+        val fullHeight: Int,
+    )
+
     /**
-     * 周期 Trigger 检测：在识别线程调用 nativeCheckTrigger；命中后同一帧做全量
-     * 双方识别。每轮 Trigger 只识别一次，Trigger 消失后才重新布防。
-     * 不自动打开面板，避免遮挡游戏选人操作；用户点气泡查看最新结果。
+     * 周期 Trigger 检测：在识别线程调用 nativeCheckTriggerRoi（只检测 Trigger ROI）；
+     * 命中后置 [pendingFullRecognize]，由下一帧临时抓取整帧执行双方全量识别。
+     * 每轮 Trigger 只识别一次，Trigger 消失后才重新布防。
      */
-    private fun runAutoTriggerCheck(frame: FrameCopy) {
+    private fun runAutoTriggerCheck(roiFrame: RoiFrameCopy) {
         if (stopping) {
             autoCheckBusy.set(false)
             return
         }
-        var info: NativeEngineHolder.Info? = null
         var trigger = false
         try {
-            info = NativeEngineHolder.ensureInitialized(applicationContext)
-            trigger = NativeEngineHolder.checkTrigger(
-                frame.buffer,
-                frame.rowStride,
-                frame.pixelStride,
-                frame.width,
-                frame.height,
+            NativeEngineHolder.ensureInitialized(applicationContext)
+            trigger = NativeEngineHolder.checkTriggerRoi(
+                roiFrame.buffer,
+                roiFrame.rowStride,
+                roiFrame.pixelStride,
+                roiFrame.roiWidth,
+                roiFrame.roiHeight,
+                roiFrame.fullWidth,
+                roiFrame.fullHeight,
             )
         } catch (t: Throwable) {
             Log.e(TAG, "Trigger 检测失败", t)
         }
 
-        if (info == null) {
-            autoCheckBusy.set(false)
-            return
-        }
         if (!trigger) {
             autoArmed = true
+            pendingFullRecognize = false
             autoCheckBusy.set(false)
             return
         }
-        if (!autoArmed) {
-            // 同一轮 Trigger 已经识别过，不重复跑。
-            autoCheckBusy.set(false)
-            return
+        if (autoArmed) {
+            autoArmed = false
+            pendingFullRecognize = true
         }
+        autoCheckBusy.set(false)
+    }
 
-        autoArmed = false
-        recognitionBusy.set(true)
+    /**
+     * Trigger 命中后执行一次双方全量识别；使用临时整帧缓冲，识别结束即释放。
+     */
+    private fun runFullRecognition(frame: FrameCopy) {
+        if (stopping) {
+            recognitionBusy.set(false)
+            return
+        }
         mainHandler.post {
             if (!stopping && panelOpen) {
                 panel?.setBusy(true, getString(R.string.panel_recognizing))
@@ -748,6 +817,7 @@ class CaptureOverlayService : Service() {
         var dataDir: File? = null
         var failure: String? = null
         try {
+            val info = NativeEngineHolder.ensureInitialized(applicationContext)
             pokedex = info.pokedex
             dataDir = info.dataDir
             val json = NativeEngineHolder.recognizeFrame(
@@ -777,7 +847,6 @@ class CaptureOverlayService : Service() {
         val finalFailure = failure
         mainHandler.post {
             recognitionBusy.set(false)
-            autoCheckBusy.set(false)
             if (stopping) return@post
             if (finalOutcome == null || finalPokedex == null || finalDataDir == null) {
                 if (finalFailure != null) {
@@ -802,10 +871,67 @@ class CaptureOverlayService : Service() {
     }
 
     /**
-     * 把 ImageReader 的 RGBA plane 复制到可复用的 DirectByteBuffer。
-     * rowStride 可能大于 width×pixelStride，native 会按 rowStride 解析。
+     * 仅拷贝 Trigger ROI 区域到可复用的小 DirectByteBuffer（~300 KB）。
+     * 矩形计算与 C++ `VisionEngine::triggerRect` 保持一致。
      */
-    private fun copyFrame(image: Image): FrameCopy? {
+    private fun copyTriggerRoi(image: Image): RoiFrameCopy? {
+        val plane = image.planes.firstOrNull() ?: return null
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
+        if (pixelStride != 4 || rowStride <= 0) {
+            Log.w(TAG, "不支持的帧格式 pixelStride=$pixelStride rowStride=$rowStride")
+            return null
+        }
+
+        val w = image.width
+        val h = image.height
+        if (w <= 0 || h <= 0) return null
+
+        val is2688 = (w == 2688 && h == 1216)
+        val x0 = if (is2688) 1031.0 / 2688.0 else 630.0 / 1920.0
+        val y0 = if (is2688) 222.0 / 1216.0 else 153.0 / 1080.0
+        val x1 = if (is2688) 1431.0 / 2688.0 else 1050.0 / 1920.0
+        val y1 = if (is2688) 363.0 / 1216.0 else 345.0 / 1080.0
+
+        val left = kotlin.math.round(x0 * w).toInt().coerceIn(0, w - 1)
+        val top = kotlin.math.round(y0 * h).toInt().coerceIn(0, h - 1)
+        val right = kotlin.math.round(x1 * w).toInt().coerceIn(left + 1, w)
+        val bottom = kotlin.math.round(y1 * h).toInt().coerceIn(top + 1, h)
+        val roiWidth = right - left
+        val roiHeight = bottom - top
+        val dstRowStride = roiWidth * pixelStride
+        val needed = dstRowStride * roiHeight
+
+        val source = plane.buffer
+        val lastByteOffset = (bottom - 1).toLong() * rowStride + right.toLong() * pixelStride
+        if (lastByteOffset > source.capacity().toLong()) {
+            Log.w(TAG, "帧缓冲区不足：capacity=${source.capacity()} neededOffset=$lastByteOffset")
+            return null
+        }
+
+        var target = triggerRoiBuffer
+        if (target == null || target.capacity() < needed) {
+            target = ByteBuffer.allocateDirect(needed)
+            triggerRoiBuffer = target
+        }
+        target.clear()
+        val slice = source.duplicate()
+        for (row in top until bottom) {
+            val rowStart = row * rowStride + left * pixelStride
+            slice.limit(rowStart + dstRowStride)
+            slice.position(rowStart)
+            target.put(slice)
+        }
+        target.position(0)
+        target.limit(needed)
+
+        return RoiFrameCopy(target, dstRowStride, pixelStride, roiWidth, roiHeight, w, h)
+    }
+
+    /**
+     * 临时分配整帧 DirectByteBuffer 用于一次全量识别，不长驻引用，用完随 FrameCopy 回收。
+     */
+    private fun copyFullFrameTransient(image: Image): FrameCopy? {
         val plane = image.planes.firstOrNull() ?: return null
         val rowStride = plane.rowStride
         val pixelStride = plane.pixelStride
@@ -824,12 +950,7 @@ class CaptureOverlayService : Service() {
             return null
         }
 
-        var target = recognitionBuffer
-        if (target == null || target.capacity().toLong() < needed) {
-            target = ByteBuffer.allocateDirect(needed.toInt())
-            recognitionBuffer = target
-        }
-        target.clear()
+        val target = ByteBuffer.allocateDirect(needed.toInt())
         val slice = source.duplicate()
         slice.limit((slice.position() + needed).toInt())
         target.put(slice)
@@ -853,6 +974,8 @@ class CaptureOverlayService : Service() {
         recognitionBusy.set(false)
         autoCheckBusy.set(false)
         autoArmed = true
+        pendingFullRecognize = false
+        triggerRoiBuffer = null
         lastAutoCheckMs = 0L
         destroyPanel()
         removeBubble()

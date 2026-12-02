@@ -48,6 +48,21 @@ object NativeVision {
         height: Int,
     ): Boolean
 
+    /**
+     * 轻量 Trigger ROI 检测：仅传入裁剪后的 Trigger 区域 DirectByteBuffer，
+     * 避免周期检测时复制整帧图像。
+     */
+    external fun nativeCheckTriggerRoi(
+        handle: Long,
+        roiBuffer: ByteBuffer,
+        rowStride: Int,
+        pixelStride: Int,
+        roiWidth: Int,
+        roiHeight: Int,
+        fullWidth: Int,
+        fullHeight: Int,
+    ): Boolean
+
     external fun nativeDestroy(handle: Long)
 
     external fun nativeRecognizeFile(handle: Long, imagePath: String, enemyOnly: Boolean): String

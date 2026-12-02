@@ -326,32 +326,31 @@ double VisionEngine::triggerScore(const cv::Mat& frameBgr) const
     return scores.empty() ? 0.0 : *std::max_element(scores.begin(), scores.end());
 }
 
-int VisionEngine::triggerMatchIndex(const cv::Mat& frameBgr) const
+int VisionEngine::triggerMatchIndexRoi(const cv::Mat& triggerCropBgr,
+                                         const cv::Size& fullFrameSize) const
 {
-    if (triggerTpls_.empty() || frameBgr.empty())
+    if (triggerTpls_.empty() || triggerCropBgr.empty() ||
+        fullFrameSize.width <= 0 || fullFrameSize.height <= 0)
         return -1;
-
-    const cv::Rect roi = triggerRect(frameBgr.size());
-    const cv::Mat crop = frameBgr(roi);
 
     // ---- 门控 1：颜色快速否决（深藏青占比 + 亮色占比），失败直接跳过模板匹配 ----
     // 仅对"大片"模板启用（见 kTriggerColorGateMinArea 注释）。
-    if (triggerColorGateNeeded(triggerTpls_) && !triggerColorGatePass(crop)) {
+    if (triggerColorGateNeeded(triggerTpls_) && !triggerColorGatePass(triggerCropBgr)) {
         lastTriggerIdx_.store(-1, std::memory_order_relaxed);
         return -1;
     }
 
     // ---- 门控 2 + 复核：逐个模板「半分辨率级联 → 全分辨率」，取最高分者 ----
     cv::Mat half;
-    cv::resize(crop, half, {}, 0.5, 0.5, cv::INTER_AREA);
-    const auto [scaleLo, scaleHi] = triggerScaleWindow(roi_, frameBgr.size());
+    cv::resize(triggerCropBgr, half, {}, 0.5, 0.5, cv::INTER_AREA);
+    const auto [scaleLo, scaleHi] = triggerScaleWindow(roi_, fullFrameSize);
     double bestPass = -1.0;   // 达到阈值的最高分
     int bestIdx = -1;
     for (size_t i = 0; i < triggerTpls_.size(); ++i) {
         const double halfScore = matchMultiScale(half, triggerTpls_[i].half, scaleLo, 0.88, {}, scaleHi);
         if (halfScore < kTriggerHalfThreshold)
             continue;
-        const double fullScore = matchMultiScale(crop, triggerTpls_[i].bgr, scaleLo, 0.88, {}, scaleHi);
+        const double fullScore = matchMultiScale(triggerCropBgr, triggerTpls_[i].bgr, scaleLo, 0.88, {}, scaleHi);
         if (fullScore >= roi_.triggerThreshold && fullScore > bestPass) {
             bestPass = fullScore;
             bestIdx = static_cast<int>(i);
@@ -359,6 +358,15 @@ int VisionEngine::triggerMatchIndex(const cv::Mat& frameBgr) const
     }
     lastTriggerIdx_.store(bestIdx, std::memory_order_relaxed);
     return bestIdx;
+}
+
+int VisionEngine::triggerMatchIndex(const cv::Mat& frameBgr) const
+{
+    if (triggerTpls_.empty() || frameBgr.empty())
+        return -1;
+
+    const cv::Rect roi = triggerRect(frameBgr.size());
+    return triggerMatchIndexRoi(frameBgr(roi), frameBgr.size());
 }
 
 bool VisionEngine::triggerMatchOnce(const cv::Mat& frameBgr) const
@@ -371,10 +379,8 @@ bool VisionEngine::triggerPresentOnce(const cv::Mat& frameBgr) const
     return triggerMatchOnce(frameBgr);
 }
 
-bool VisionEngine::checkTrigger(const cv::Mat& frameBgr)
+bool VisionEngine::updateTriggerHysteresis(bool hit)
 {
-    const bool hit = triggerMatchIndex(frameBgr) >= 0;
-
     if (hit) {
         ++triggerHits_;
         triggerMisses_ = 0;
@@ -392,6 +398,18 @@ bool VisionEngine::checkTrigger(const cv::Mat& frameBgr)
         }
     }
     return triggerActive_;
+}
+
+bool VisionEngine::checkTrigger(const cv::Mat& frameBgr)
+{
+    const bool hit = triggerMatchIndex(frameBgr) >= 0;
+    return updateTriggerHysteresis(hit);
+}
+
+bool VisionEngine::checkTriggerRoi(const cv::Mat& triggerCropBgr, const cv::Size& fullFrameSize)
+{
+    const bool hit = triggerMatchIndexRoi(triggerCropBgr, fullFrameSize) >= 0;
+    return updateTriggerHysteresis(hit);
 }
 
 // ---------------------------------------------------------------------------
@@ -727,7 +745,11 @@ inline TaskPool& globalPool()
         // machines because workers scan the same large ROI concurrently.
         // Keep a conservative default and allow benchmark/production tuning.
         const int configured = qEnvironmentVariableIntValue("POKEC_VISION_THREADS");
+#ifdef __ANDROID__
+        const int n = configured > 0 ? configured : std::clamp(detected, 2, 4);
+#else
         const int n = configured > 0 ? configured : std::clamp(detected, 4, 24);
+#endif
         return std::clamp(n, 2, 32);
     }());
     return pool;
@@ -865,16 +887,34 @@ double scoreEnemyPrepared(const cv::Mat& crop, const cv::Mat& tpl, const cv::Mat
     return maxV;
 }
 
-// L2 ?????????????1.0/0.90/0.81????????????
+// L2：按需解码原分辨率模板并在 1.0/0.90/0.81 三档粗扫 + 最佳档 ±8% 细化
 double l2OneEnemy(const cv::Mat& crop, const SpriteTpl& t)
 {
     const auto t0 = Clock::now();
+    cv::Mat bgr, mask;
+    if (!SpriteDb::loadFullSprite(t.imagePath, bgr, mask))
+        return -1.0;
+
+    auto scoreAt = [&](double s) -> double {
+        const int tw = std::max(8, static_cast<int>(std::lround(bgr.cols * s)));
+        const int th = std::max(8, static_cast<int>(std::lround(bgr.rows * s)));
+        if (tw > crop.cols || th > crop.rows)
+            return -1.0;
+        cv::Mat scaled, scaledMask, result;
+        cv::resize(bgr, scaled, {tw, th}, 0, 0, cv::INTER_AREA);
+        cv::resize(mask, scaledMask, {tw, th}, 0, 0, cv::INTER_NEAREST);
+        cv::matchTemplate(crop, scaled, result, cv::TM_CCOEFF_NORMED, scaledMask);
+        double maxV;
+        cv::minMaxLoc(result, nullptr, &maxV);
+        return maxV;
+    };
+
     double best = -1.0;
     double bestScale = 1.0;
     const std::pair<double, double> coarse[] = {
-        {scoreEnemyPrepared(crop, t.bgr, t.mask), 1.0},
-        {scoreEnemyPrepared(crop, t.full090, t.fullMask090), 0.90},
-        {scoreEnemyPrepared(crop, t.full081, t.fullMask081), 0.81},
+        {scoreEnemyPrepared(crop, bgr, mask), 1.0},
+        {scoreAt(0.90), 0.90},
+        {scoreAt(0.81), 0.81},
     };
     for (const auto& [score, scale] : coarse) {
         if (score > best) {
@@ -882,20 +922,6 @@ double l2OneEnemy(const cv::Mat& crop, const SpriteTpl& t)
             bestScale = scale;
         }
     }
-    auto scoreAt = [&](double s) -> double {
-        const int tw = std::max(8, static_cast<int>(std::lround(t.bgr.cols * s)));
-        const int th = std::max(8, static_cast<int>(std::lround(t.bgr.rows * s)));
-        if (tw > crop.cols || th > crop.rows)
-            return -1.0;
-        cv::Mat scaled, scaledMask;
-        static thread_local cv::Mat result;
-        cv::resize(t.bgr, scaled, {tw, th}, 0, 0, cv::INTER_AREA);
-        cv::resize(t.mask, scaledMask, {tw, th}, 0, 0, cv::INTER_NEAREST);
-        cv::matchTemplate(crop, scaled, result, cv::TM_CCOEFF_NORMED, scaledMask);
-        double maxV;
-        cv::minMaxLoc(result, nullptr, &maxV);
-        return maxV;
-    };
     for (int i = -4; i <= 4; ++i) {
         const double s = bestScale * (1.0 + 0.02 * i);
         if (s >= 0.80 && s <= 1.0)
@@ -1002,6 +1028,10 @@ void l1BlockCard(const cv::Mat& quarter, const std::vector<SpriteTpl>& tpls,
 double l2OneCard(const cv::Mat& crop, const SpriteTpl& t, const RoiConfig& roi)
 {
     const auto t0 = Clock::now();
+    cv::Mat bgr, mask;
+    if (!SpriteDb::loadFullSprite(t.imagePath, bgr, mask))
+        return -1.0;
+
     // 卡片立绘尺度固定（同帧所有槽位一致），粗扫三档 + 最佳档 ±8% 细化。
     const auto& coarse = roi.cardL2Coarse;
     const double refineMin = roi.cardL2RefineMin;
@@ -1009,14 +1039,13 @@ double l2OneCard(const cv::Mat& crop, const SpriteTpl& t, const RoiConfig& roi)
     constexpr double kRefineStep = 0.02;
 
     auto scoreAt = [&](double s) -> double {
-        const int tw = std::max(8, static_cast<int>(std::lround(t.bgr.cols * s)));
-        const int th = std::max(8, static_cast<int>(std::lround(t.bgr.rows * s)));
+        const int tw = std::max(8, static_cast<int>(std::lround(bgr.cols * s)));
+        const int th = std::max(8, static_cast<int>(std::lround(bgr.rows * s)));
         if (tw > crop.cols || th > crop.rows)
             return -1.0;
-        cv::Mat scaled, scaledMask;
-        static thread_local cv::Mat result;
-        cv::resize(t.bgr, scaled, {tw, th}, 0, 0, cv::INTER_AREA);
-        cv::resize(t.mask, scaledMask, {tw, th}, 0, 0, cv::INTER_NEAREST);
+        cv::Mat scaled, scaledMask, result;
+        cv::resize(bgr, scaled, {tw, th}, 0, 0, cv::INTER_AREA);
+        cv::resize(mask, scaledMask, {tw, th}, 0, 0, cv::INTER_NEAREST);
         cv::matchTemplate(crop, scaled, result, cv::TM_CCOEFF_NORMED, scaledMask);
         double maxV;
         cv::minMaxLoc(result, nullptr, &maxV);
@@ -1268,14 +1297,26 @@ void l1BlockMy(const cv::Mat& quarterGray, const cv::Mat& quarterBgr,
             tqGray = t.myL1Gray;
             mq = t.myL1Mask;
         }
+        else if (!t.myL1.empty()) {
+            const int tw = std::min(t.myL1.cols, quarterGray.cols);
+            const int th = std::min(t.myL1.rows, quarterGray.rows);
+            cv::resize(t.myL1, tq, {tw, th}, 0, 0, cv::INTER_AREA);
+            cv::cvtColor(tq, tqGray, cv::COLOR_BGR2GRAY);
+            cv::resize(t.myL1Mask, mq, {tw, th}, 0, 0, cv::INTER_NEAREST);
+        }
         else {
-            int tw = std::max(6, static_cast<int>(std::lround(t.bgr.cols * kMyL1Tau)));
-            int th = std::max(6, static_cast<int>(std::lround(t.bgr.rows * kMyL1Tau)));
+            cv::Mat bgr, mask;
+            if (!SpriteDb::loadFullSprite(t.imagePath, bgr, mask)) {
+                out[i] = -1.0;
+                continue;
+            }
+            int tw = std::max(6, static_cast<int>(std::lround(bgr.cols * kMyL1Tau)));
+            int th = std::max(6, static_cast<int>(std::lround(bgr.rows * kMyL1Tau)));
             tw = std::min(tw, quarterGray.cols);
             th = std::min(th, quarterGray.rows);
-            cv::resize(t.bgr, tq, {tw, th}, 0, 0, cv::INTER_AREA);
+            cv::resize(bgr, tq, {tw, th}, 0, 0, cv::INTER_AREA);
             cv::cvtColor(tq, tqGray, cv::COLOR_BGR2GRAY);
-            cv::resize(t.mask, mq, {tw, th}, 0, 0, cv::INTER_NEAREST);
+            cv::resize(mask, mq, {tw, th}, 0, 0, cv::INTER_NEAREST);
         }
         const auto t0 = Clock::now();
         cv::Mat res;
@@ -1293,31 +1334,17 @@ void l1BlockMy(const cv::Mat& quarterGray, const cv::Mat& quarterBgr,
 
 // ---- L2 一点：某候选文件夹代表模板的原始尺度带精扫 + 最佳尺度 ±8% 细化 ----
 // （0.70-1.00 步 0.03 + 0.78-0.90 步 0.02，交集掩码打分）
-double scoreMyPrepared(const cv::Mat& img, const cv::Mat& content,
-                        const cv::Mat& tpl, const cv::Mat& mask)
-{
-    if (tpl.empty() || tpl.cols > img.cols || tpl.rows > img.rows)
-        return -1.0;
-    cv::Mat res;
-    cv::matchTemplate(img, tpl, res, cv::TM_CCOEFF_NORMED, mask);
-    if (res.empty())
-        return -1.0;
-    return refineTopK(img, content, tpl, mask, res, 5);
-}
-
 double l2OneMy(const cv::Mat& cleaned, const cv::Mat& content, const SpriteTpl& t)
 {
     const auto t0 = Clock::now();
+    cv::Mat bgr, mask;
+    if (!SpriteDb::loadFullSprite(t.imagePath, bgr, mask))
+        return -1.0;
+
     double best = -1.0;
     double bestScale = kMyL2Refine;
-    struct CoarseTpl { const cv::Mat* image; const cv::Mat* mask; double scale; };
-    const CoarseTpl coarse[] = {
-        {&t.myL2076, &t.myMask076, 0.76},
-        {&t.myL2084, &t.myMask084, 0.84},
-        {&t.myL2092, &t.myMask092, 0.92},
-    };
-    for (const auto& [image, mask, scale] : coarse) {
-        const double v = scoreMyPrepared(cleaned, content, *image, *mask);
+    for (const double scale : {0.76, 0.84, 0.92}) {
+        const double v = scoreMyScale(cleaned, content, bgr, mask, scale);
         if (v > best) {
             best = v;
             bestScale = scale;
@@ -1326,15 +1353,15 @@ double l2OneMy(const cv::Mat& cleaned, const cv::Mat& content, const SpriteTpl& 
     if (best >= 0.45) {
         for (int i = -3; i <= 3; ++i) {
             const double s = std::clamp(bestScale * (1.0 + kMyL2RefineStep * i), kMyL2Min, kMyL2Max);
-            best = std::max(best, scoreMyScale(cleaned, content, t.bgr, t.mask, s));
+            best = std::max(best, scoreMyScale(cleaned, content, bgr, mask, s));
         }
     }
     else {
         for (double s = kMyL2Min; s <= kMyL2Max + 1e-9; s += kMyL2Step)
-            best = std::max(best, scoreMyScale(cleaned, content, t.bgr, t.mask, s));
+            best = std::max(best, scoreMyScale(cleaned, content, bgr, mask, s));
         if (best >= 0.0) {
             for (int i = -4; i <= 4; ++i)
-                best = std::max(best, scoreMyScale(cleaned, content, t.bgr, t.mask,
+                best = std::max(best, scoreMyScale(cleaned, content, bgr, mask,
                                                    kMyL2Refine * (1.0 + kMyL2RefineStep * i)));
         }
     }

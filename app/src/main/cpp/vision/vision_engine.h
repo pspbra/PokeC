@@ -293,6 +293,10 @@ public:
     // 每帧调用：返回 Trigger 当前是否处于“出现”状态（带迟滞去抖）。
     bool checkTrigger(const cv::Mat& frameBgr);
 
+    // 仅传入已裁剪的 Trigger ROI 区域与完整参考帧尺寸（带迟滞去抖），
+    // 避免日常轮询对整帧做色彩空间转换和缩放。
+    bool checkTriggerRoi(const cv::Mat& triggerCropBgr, const cv::Size& fullFrameSize);
+
     // 一次性 Trigger 判断（颜色门控 + 级联模板匹配，无迟滞）。
     // 用于手动加载的单张截图检查。
     bool triggerPresentOnce(const cv::Mat& frameBgr) const;
@@ -332,8 +336,10 @@ public:
 private:
     // 单帧 Trigger 匹配（颜色门控 + 半分辨率级联 + 全分辨率复核），无迟滞。
     // 返回命中的模板下标（取全分辨率分数最高者），-1 = 未命中。
+    int triggerMatchIndexRoi(const cv::Mat& triggerCropBgr, const cv::Size& fullFrameSize) const;
     int triggerMatchIndex(const cv::Mat& frameBgr) const;
     bool triggerMatchOnce(const cv::Mat& frameBgr) const;
+    bool updateTriggerHysteresis(bool hit);
 
     bool triggerActive_ = false;
     int triggerHits_ = 0;   // 连续命中计数（>0 表示处于出现状态）

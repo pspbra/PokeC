@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cstdio>
 #include <exception>
+#include <malloc.h>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -59,6 +60,31 @@ struct EngineHandle
 bool handleReady(const EngineHandle* handle)
 {
     return handle != nullptr && (handle->ready1920 || handle->ready2688);
+}
+
+void purgeNativeMemory()
+{
+#if defined(__ANDROID__) && defined(M_PURGE)
+    mallopt(M_PURGE, 0);
+#endif
+}
+
+bool selectTriggerEngine(EngineHandle* handle, int width, int height,
+                         VisionEngine*& outEngine, cv::Size& outTargetFrameSize,
+                         bool& outNeedResize)
+{
+    if (width == 2688 && height == 1216 && handle->ready2688) {
+        outEngine = &handle->engine2688;
+        outTargetFrameSize = cv::Size(2688, 1216);
+        outNeedResize = false;
+        return true;
+    }
+    if (!handle->ready1920)
+        return false;
+    outEngine = &handle->engine1920;
+    outTargetFrameSize = cv::Size(kReferenceWidth, kReferenceHeight);
+    outNeedResize = (width != kReferenceWidth || height != kReferenceHeight);
+    return true;
 }
 
 // 按帧尺寸选择引擎。需要归一化时写 resized 并置 normalized=true。
@@ -294,6 +320,7 @@ Java_com_pokec_overlay_vision_NativeVision_nativeCreate(
              handle->templateCount, handle->triggerCount1920, handle->triggerCount2688,
              handle->modeCount1920, handle->modeCount2688,
              static_cast<std::size_t>(baseEntries.size()), static_cast<long long>(elapsed));
+        purgeNativeMemory();
         return reinterpret_cast<jlong>(handlePtr.release());
     } catch (const std::exception& e) {
         LOGE("nativeCreate failed: %s", e.what());
@@ -330,7 +357,7 @@ Java_com_pokec_overlay_vision_NativeVision_nativeDestroy(JNIEnv* /*env*/, jobjec
     delete handleFrom(handleValue);
 }
 
-// 轻量 Trigger 检测：只做归一化 + checkTrigger（带迟滞），不跑槽位识别。
+// 轻量 Trigger 检测：只裁剪并转换 Trigger ROI 区域，不转换/缩放整帧，也不跑槽位识别。
 // 供悬浮窗周期自动检测使用；与 nativeRecognizeFrame 共用同一归一化参考系。
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_pokec_overlay_vision_NativeVision_nativeCheckTrigger(
@@ -351,18 +378,79 @@ Java_com_pokec_overlay_vision_NativeVision_nativeCheckTrigger(
 
     std::lock_guard<std::mutex> lock(handle->mutex);
     try {
-        cv::Mat rgba(height, width, CV_8UC4, pixels, static_cast<std::size_t>(rowStride));
-        cv::Mat bgr;
-        cv::cvtColor(rgba, bgr, cv::COLOR_RGBA2BGR);
-        cv::Mat normalizedFrame;
-        bool normalized = false;
-        VisionEngine* engine = selectEngine(handle, bgr, normalizedFrame, normalized);
-        if (engine == nullptr)
+        VisionEngine* engine = nullptr;
+        cv::Size targetFrameSize;
+        bool needResize = false;
+        if (!selectTriggerEngine(handle, width, height, engine, targetFrameSize, needResize))
             return JNI_FALSE;
-        const cv::Mat& frame = normalized ? normalizedFrame : bgr;
-        return engine->checkTrigger(frame) ? JNI_TRUE : JNI_FALSE;
+
+        const cv::Rect srcRoi =
+            engine->triggerRect(cv::Size(width, height)) & cv::Rect(0, 0, width, height);
+        if (srcRoi.width <= 0 || srcRoi.height <= 0)
+            return JNI_FALSE;
+
+        cv::Mat rgba(height, width, CV_8UC4, pixels, static_cast<std::size_t>(rowStride));
+        cv::Mat cropBgr;
+        cv::cvtColor(rgba(srcRoi), cropBgr, cv::COLOR_RGBA2BGR);
+        if (needResize) {
+            const cv::Size targetCropSize = engine->triggerRect(targetFrameSize).size();
+            if (targetCropSize.width <= 0 || targetCropSize.height <= 0)
+                return JNI_FALSE;
+            cv::Mat resizedCrop;
+            cv::resize(cropBgr, resizedCrop, targetCropSize, 0, 0, cv::INTER_AREA);
+            return engine->checkTriggerRoi(resizedCrop, targetFrameSize) ? JNI_TRUE : JNI_FALSE;
+        }
+        return engine->checkTriggerRoi(cropBgr, targetFrameSize) ? JNI_TRUE : JNI_FALSE;
     } catch (const cv::Exception& e) {
         LOGE("cv::Exception in checkTrigger: %s", e.what());
+        return JNI_FALSE;
+    } catch (...) {
+        return JNI_FALSE;
+    }
+}
+
+// 轻量 Trigger ROI 检测：直接接收仅包含 Trigger ROI 区域的 RGBA DirectByteBuffer，
+// 避免每 500ms 轮询时拷贝/持有整帧屏幕缓冲。
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_pokec_overlay_vision_NativeVision_nativeCheckTriggerRoi(
+    JNIEnv* env, jobject /*thiz*/, jlong handleValue, jobject roiBuffer,
+    jint rowStride, jint pixelStride, jint roiWidth, jint roiHeight,
+    jint fullWidth, jint fullHeight)
+{
+    EngineHandle* handle = handleFrom(handleValue);
+    if (!handleReady(handle))
+        return JNI_FALSE;
+    if (roiBuffer == nullptr || roiWidth <= 0 || roiHeight <= 0 ||
+        fullWidth <= 0 || fullHeight <= 0 || pixelStride != 4 ||
+        rowStride < roiWidth * pixelStride)
+        return JNI_FALSE;
+
+    auto* pixels = static_cast<unsigned char*>(env->GetDirectBufferAddress(roiBuffer));
+    if (pixels == nullptr)
+        return JNI_FALSE;
+
+    std::lock_guard<std::mutex> lock(handle->mutex);
+    try {
+        VisionEngine* engine = nullptr;
+        cv::Size targetFrameSize;
+        bool needResize = false;
+        if (!selectTriggerEngine(handle, fullWidth, fullHeight, engine, targetFrameSize, needResize))
+            return JNI_FALSE;
+
+        cv::Mat rgba(roiHeight, roiWidth, CV_8UC4, pixels, static_cast<std::size_t>(rowStride));
+        cv::Mat cropBgr;
+        cv::cvtColor(rgba, cropBgr, cv::COLOR_RGBA2BGR);
+        if (needResize) {
+            const cv::Size targetCropSize = engine->triggerRect(targetFrameSize).size();
+            if (targetCropSize.width <= 0 || targetCropSize.height <= 0)
+                return JNI_FALSE;
+            cv::Mat resizedCrop;
+            cv::resize(cropBgr, resizedCrop, targetCropSize, 0, 0, cv::INTER_AREA);
+            return engine->checkTriggerRoi(resizedCrop, targetFrameSize) ? JNI_TRUE : JNI_FALSE;
+        }
+        return engine->checkTriggerRoi(cropBgr, targetFrameSize) ? JNI_TRUE : JNI_FALSE;
+    } catch (const cv::Exception& e) {
+        LOGE("cv::Exception in checkTriggerRoi: %s", e.what());
         return JNI_FALSE;
     } catch (...) {
         return JNI_FALSE;
@@ -379,41 +467,47 @@ Java_com_pokec_overlay_vision_NativeVision_nativeRecognizeFile(
 
     std::lock_guard<std::mutex> lock(handle->mutex);
     try {
-        const QString path = jstringToQString(env, imagePath);
-        cv::Mat frame = imreadUnicode(path, cv::IMREAD_COLOR);
-        if (frame.empty())
-            return toJString(env, errorJson("failed to read image: " + path.toStdString()));
-        const int sourceWidth = frame.cols;
-        const int sourceHeight = frame.rows;
+        std::string json;
+        {
+            const QString path = jstringToQString(env, imagePath);
+            cv::Mat frame = imreadUnicode(path, cv::IMREAD_COLOR);
+            if (frame.empty())
+                return toJString(env, errorJson("failed to read image: " + path.toStdString()));
+            const int sourceWidth = frame.cols;
+            const int sourceHeight = frame.rows;
 
-        // 1920×1080 / 2688×1216 使用各自的 ROI 方案，不做缩放；
-        // 其他尺寸沿用旧行为，先归一到 1920×1080 参考系。
-        cv::Mat normalizedFrame;
-        bool normalized = false;
-        VisionEngine* engine = selectEngine(handle, frame, normalizedFrame, normalized);
-        if (engine == nullptr)
-            return toJString(env, errorJson("no engine for this frame size"));
-        const cv::Mat& input = normalized ? normalizedFrame : frame;
+            // 1920×1080 / 2688×1216 使用各自的 ROI 方案，不做缩放；
+            // 其他尺寸沿用旧行为，先归一到 1920×1080 参考系。
+            cv::Mat normalizedFrame;
+            bool normalized = false;
+            VisionEngine* engine = selectEngine(handle, frame, normalizedFrame, normalized);
+            if (engine == nullptr)
+                return toJString(env, errorJson("no engine for this frame size"));
+            const cv::Mat& input = normalized ? normalizedFrame : frame;
 
-        const auto started = Clock::now();
-        const bool trigger = engine->triggerPresentOnce(input);
-        const TeamResult result = engine->recognize(
-            input, nullptr, nullptr, nullptr, enemyOnly != JNI_FALSE);
-        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                 Clock::now() - started)
-                                 .count();
-
-        return toJString(env,
-                         teamResultJson(result, trigger, static_cast<long long>(elapsed),
-                                        enemyOnly != JNI_FALSE, sourceWidth, sourceHeight,
-                                        normalized));
+            const auto started = Clock::now();
+            const bool trigger = engine->triggerPresentOnce(input);
+            const TeamResult result = engine->recognize(
+                input, nullptr, nullptr, nullptr, enemyOnly != JNI_FALSE);
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     Clock::now() - started)
+                                     .count();
+            json = teamResultJson(result, trigger, static_cast<long long>(elapsed),
+                                  enemyOnly != JNI_FALSE, sourceWidth, sourceHeight,
+                                  normalized);
+        }
+        purgeNativeMemory();
+        return toJString(env, json);
     } catch (const cv::Exception& e) {
+        purgeNativeMemory();
         LOGE("cv::Exception in recognizeFile: %s", e.what());
         return toJString(env, errorJson(std::string("OpenCV: ") + e.what()));
     } catch (const std::exception& e) {
+        purgeNativeMemory();
         LOGE("recognizeFile failed: %s", e.what());
         return toJString(env, errorJson(e.what()));
     } catch (...) {
+        purgeNativeMemory();
         return toJString(env, errorJson("unknown exception"));
     }
 }
@@ -438,44 +532,50 @@ Java_com_pokec_overlay_vision_NativeVision_nativeRecognizeFrame(
 
     std::lock_guard<std::mutex> lock(handle->mutex);
     try {
-        const auto started = Clock::now();
-        cv::Mat rgba(height, width, CV_8UC4, pixels, static_cast<std::size_t>(rowStride));
-        cv::Mat bgr;
-        cv::cvtColor(rgba, bgr, cv::COLOR_RGBA2BGR);
+        std::string json;
+        {
+            const auto started = Clock::now();
+            cv::Mat rgba(height, width, CV_8UC4, pixels, static_cast<std::size_t>(rowStride));
+            cv::Mat bgr;
+            cv::cvtColor(rgba, bgr, cv::COLOR_RGBA2BGR);
 
-        cv::Mat normalizedFrame;
-        bool normalized = false;
-        VisionEngine* engine = selectEngine(handle, bgr, normalizedFrame, normalized);
-        if (engine == nullptr)
-            return toJString(env, errorJson("no engine for this frame size"));
-        const cv::Mat& frame = normalized ? normalizedFrame : bgr;
+            cv::Mat normalizedFrame;
+            bool normalized = false;
+            VisionEngine* engine = selectEngine(handle, bgr, normalizedFrame, normalized);
+            if (engine == nullptr)
+                return toJString(env, errorJson("no engine for this frame size"));
+            const cv::Mat& frame = normalized ? normalizedFrame : bgr;
 
-        const bool trigger = engine->checkTrigger(frame);
-        if (!trigger && forceRecognize == JNI_FALSE) {
-            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                     Clock::now() - started)
-                                     .count();
-            TeamResult empty;
-            return toJString(env,
-                             teamResultJson(empty, false, static_cast<long long>(elapsed),
-                                            enemyOnly != JNI_FALSE, width, height, normalized));
+            const bool trigger = engine->checkTrigger(frame);
+            if (!trigger && forceRecognize == JNI_FALSE) {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         Clock::now() - started)
+                                         .count();
+                TeamResult empty;
+                json = teamResultJson(empty, false, static_cast<long long>(elapsed),
+                                      enemyOnly != JNI_FALSE, width, height, normalized);
+            } else {
+                const TeamResult result = engine->recognize(
+                    frame, nullptr, nullptr, nullptr, enemyOnly != JNI_FALSE);
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         Clock::now() - started)
+                                         .count();
+                json = teamResultJson(result, trigger, static_cast<long long>(elapsed),
+                                      enemyOnly != JNI_FALSE, width, height, normalized);
+            }
         }
-
-        const TeamResult result = engine->recognize(
-            frame, nullptr, nullptr, nullptr, enemyOnly != JNI_FALSE);
-        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                 Clock::now() - started)
-                                 .count();
-        return toJString(env,
-                         teamResultJson(result, trigger, static_cast<long long>(elapsed),
-                                        enemyOnly != JNI_FALSE, width, height, normalized));
+        purgeNativeMemory();
+        return toJString(env, json);
     } catch (const cv::Exception& e) {
+        purgeNativeMemory();
         LOGE("cv::Exception in recognizeFrame: %s", e.what());
         return toJString(env, errorJson(std::string("OpenCV: ") + e.what()));
     } catch (const std::exception& e) {
+        purgeNativeMemory();
         LOGE("recognizeFrame failed: %s", e.what());
         return toJString(env, errorJson(e.what()));
     } catch (...) {
+        purgeNativeMemory();
         return toJString(env, errorJson("unknown exception"));
     }
 }

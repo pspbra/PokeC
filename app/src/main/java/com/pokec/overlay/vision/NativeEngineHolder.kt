@@ -140,6 +140,36 @@ object NativeEngineHolder {
         }
     }
 
+    /**
+     * 轻量 Trigger ROI 检测：仅传递 Trigger 区域像素，避免周期轮询复制整帧。
+     */
+    fun checkTriggerRoi(
+        roiBuffer: ByteBuffer,
+        rowStride: Int,
+        pixelStride: Int,
+        roiWidth: Int,
+        roiHeight: Int,
+        fullWidth: Int,
+        fullHeight: Int,
+    ): Boolean {
+        usageLock.readLock().lock()
+        try {
+            val current = info ?: return false
+            return NativeVision.nativeCheckTriggerRoi(
+                current.handle,
+                roiBuffer,
+                rowStride,
+                pixelStride,
+                roiWidth,
+                roiHeight,
+                fullWidth,
+                fullHeight,
+            )
+        } finally {
+            usageLock.readLock().unlock()
+        }
+    }
+
     /** 截图识别：默认同时识别对方与我方（悬浮面板支持切换队伍）。 */
     fun recognizeFile(path: String, enemyOnly: Boolean = false): String {
         usageLock.readLock().lock()

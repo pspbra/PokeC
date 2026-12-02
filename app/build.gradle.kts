@@ -37,8 +37,8 @@ android {
         applicationId = "com.pokec.overlay"
         minSdk = 29
         targetSdk = 36
-        versionCode = 14
-        versionName = "1.0"
+        versionCode = 15
+        versionName = "1.1"
 
         ndk {
             // Phase 1 只面向 arm64 真机；不提供模拟器 ABI。

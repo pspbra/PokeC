@@ -41,47 +41,15 @@ cv::Rect tightRect(const cv::Mat& bgra)
 bool loadOne(const QString& path, const QString& folderId, bool shiny,
              bool prepareMySide, SpriteTpl& out)
 {
-    cv::Mat bgra = imreadUnicode(path, cv::IMREAD_UNCHANGED);
-    if (bgra.empty() || bgra.channels() != 4)
+    cv::Mat bgr, mask;
+    if (!SpriteDb::loadFullSprite(path, bgr, mask))
         return false;
-    cv::Rect r = tightRect(bgra);
-    if (r.width < 16 || r.height < 16)
-        return false;
-    cv::Mat bgr;
-    cv::cvtColor(bgra(r), bgr, cv::COLOR_BGRA2BGR);
-    out.folderId = folderId;
-    out.shiny = shiny;
-    out.bgr = bgr;
-    cv::resize(bgr, out.half, {}, 0.5, 0.5, cv::INTER_AREA);
-    cv::resize(bgr, out.quarter, {}, 0.25, 0.25, cv::INTER_AREA);
 
-    // 内容掩码：alpha>16 的像素参与匹配，其余（透明区）不参与。
-    // 各分辨率掩码尺寸必须与对应图像完全一致（matchTemplate 掩码要求同尺寸）。
-    cv::Mat alpha;
-    cv::extractChannel(bgra(r), alpha, 3);
-    out.mask = (alpha > 16);
-    cv::resize(out.mask, out.halfMask, out.half.size(), 0, 0, cv::INTER_NEAREST);
-    cv::resize(out.mask, out.quarterMask, out.quarter.size(), 0, 0, cv::INTER_NEAREST);
-    // L2 common coarse scales are pre-generated to avoid repeated resize per slot.
-    const int w090 = std::max(8, cvRound(bgr.cols * 0.90));
-    const int h090 = std::max(8, cvRound(bgr.rows * 0.90));
-    cv::resize(bgr, out.full090, {w090, h090}, 0, 0, cv::INTER_AREA);
-    cv::resize(out.mask, out.fullMask090, out.full090.size(), 0, 0, cv::INTER_NEAREST);
-    const int w081 = std::max(8, cvRound(bgr.cols * 0.81));
-    const int h081 = std::max(8, cvRound(bgr.rows * 0.81));
-    cv::resize(bgr, out.full081, {w081, h081}, 0, 0, cv::INTER_AREA);
-    cv::resize(out.mask, out.fullMask081, out.full081.size(), 0, 0, cv::INTER_NEAREST);
-    if (prepareMySide) {
-        auto myTier = [&](double scale, cv::Mat& image, cv::Mat& mask) {
-            const int w = std::max(8, cvRound(bgr.cols * scale));
-            const int h = std::max(8, cvRound(bgr.rows * scale));
-            cv::resize(bgr, image, {w, h}, 0, 0, cv::INTER_AREA);
-            cv::resize(out.mask, mask, image.size(), 0, 0, cv::INTER_NEAREST);
-        };
-        myTier(0.76, out.myL2076, out.myMask076);
-        myTier(0.84, out.myL2084, out.myMask084);
-        myTier(0.92, out.myL2092, out.myMask092);
-    }
+    out.folderId = folderId;
+    out.imagePath = path;
+    out.shiny = shiny;
+    cv::resize(bgr, out.quarter, {}, 0.25, 0.25, cv::INTER_AREA);
+    cv::resize(mask, out.quarterMask, out.quarter.size(), 0, 0, cv::INTER_NEAREST);
 
     // L1 多尺度档位：quarter 再缩 0.90×/0.80×（含掩码，INTER_NEAREST 对齐尺寸）。
     // 覆盖敌方槽内渲染尺度带 1.0→0.8×，修复"尺度稍偏即被 1.0× 粗筛漏出 top-12"。
@@ -105,13 +73,28 @@ bool loadOne(const QString& path, const QString& folderId, bool shiny,
         const int myW = std::max(6, static_cast<int>(std::lround(bgr.cols * 0.42)));
         const int myH = std::max(6, static_cast<int>(std::lround(bgr.rows * 0.42)));
         cv::resize(bgr, out.myL1, {myW, myH}, 0, 0, cv::INTER_AREA);
-        cv::resize(out.mask, out.myL1Mask, out.myL1.size(), 0, 0, cv::INTER_NEAREST);
+        cv::resize(mask, out.myL1Mask, out.myL1.size(), 0, 0, cv::INTER_NEAREST);
         cv::cvtColor(out.myL1, out.myL1Gray, cv::COLOR_BGR2GRAY);
     }
     return true;
 }
 
 } // namespace
+
+bool SpriteDb::loadFullSprite(const QString& path, cv::Mat& outBgr, cv::Mat& outMask)
+{
+    cv::Mat bgra = imreadUnicode(path, cv::IMREAD_UNCHANGED);
+    if (bgra.empty() || bgra.channels() != 4)
+        return false;
+    cv::Rect r = tightRect(bgra);
+    if (r.width < 16 || r.height < 16)
+        return false;
+    cv::cvtColor(bgra(r), outBgr, cv::COLOR_BGRA2BGR);
+    cv::Mat alpha;
+    cv::extractChannel(bgra(r), alpha, 3);
+    outMask = (alpha > 16);
+    return true;
+}
 
 bool SpriteDb::load(const QString& spriteRoot, QString* err,
                     const QSet<QString>& excludedFolderIds,

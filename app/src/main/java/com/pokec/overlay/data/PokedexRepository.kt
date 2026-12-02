@@ -1,8 +1,12 @@
 package com.pokec.overlay.data
 
-import org.json.JSONArray
-import org.json.JSONObject
+import android.util.JsonReader
+import android.util.JsonToken
+import org.json.JSONException
+import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStreamReader
 
 /** 六维种族值。字段名与 data.json 的 stats 键对应。 */
 data class PokemonStats(
@@ -173,115 +177,369 @@ class PokedexRepository private constructor(
         )
 
         fun load(file: File): PokedexRepository {
-            val root = JSONObject(file.readText(Charsets.UTF_8))
-            val pokemon = root.getJSONObject("pokemon")
-            val entries = LinkedHashMap<String, PokemonEntry>(pokemon.length())
-            val keys = pokemon.keys()
-            while (keys.hasNext()) {
-                val id = keys.next()
-                val obj = pokemon.getJSONObject(id)
-                val suffix = obj.optString("suffix")
-                val apiName = obj.optString("pokemon_api_name")
-                val isMega = isMegaEntry(suffix, apiName)
+            val stringPool = HashMap<String, String>(2048)
+            fun intern(value: String): String =
+                if (value.isEmpty()) "" else stringPool.getOrPut(value) { value }
 
-                var singleUsage = parseUsageSet(obj.optJSONObject("usage")?.optJSONObject("single"))
-                var doubleUsage = parseUsageSet(obj.optJSONObject("usage")?.optJSONObject("double"))
-
-                // 兼容 v2 及更早的 data.json：使用率只在顶层 common_* 且只有一份
-                // （当年按双打抓取），与 Windows 解析逻辑一致。
-                if (!singleUsage.available && !doubleUsage.available) {
-                    val fallbackMoves = parseUsageList(obj.optJSONArray("common_moves"))
-                    val fallbackItems = parseUsageList(obj.optJSONArray("common_items"))
-                    val fallbackNatures = parseUsageList(obj.optJSONArray("common_natures"))
-                    if (fallbackMoves.isNotEmpty() || fallbackItems.isNotEmpty() ||
-                        fallbackNatures.isNotEmpty()
-                    ) {
-                        val source = obj.optJSONObject("source")
-                        doubleUsage = UsageSet(
-                            moves = fallbackMoves,
-                            items = fallbackItems,
-                            natures = fallbackNatures,
-                            season = source?.optString("season").orEmpty(),
-                            format = source?.optString("format").orEmpty().ifBlank { "double" },
-                        )
+            var entries: LinkedHashMap<String, PokemonEntry>? = null
+            JsonReader(
+                BufferedReader(InputStreamReader(FileInputStream(file), Charsets.UTF_8), 16 * 1024),
+            ).use { reader ->
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    when (reader.nextName()) {
+                        "pokemon" -> entries = parsePokemonMap(reader, ::intern)
+                        else -> reader.skipValue()
                     }
                 }
+                reader.endObject()
+            }
+            return PokedexRepository(
+                entries ?: throw JSONException("No value for pokemon"),
+            )
+        }
 
-                entries[id] = PokemonEntry(
-                    id = id,
-                    dex = obj.optInt("dex"),
-                    suffix = suffix,
-                    pokemonApiName = apiName,
-                    baseNameEn = obj.optString("base_name_en"),
-                    nameZh = obj.optString("name_zh"),
-                    nameEn = obj.optString("name_en"),
-                    isBaseFallback = obj.optBoolean("is_base_fallback"),
-                    complete = obj.optBoolean("complete", false),
-                    stats = parseStats(obj.optJSONObject("stats")),
-                    typesEn = stringList(obj.optJSONArray("types_en")),
-                    typesZh = stringList(obj.optJSONArray("types_zh")),
-                    abilities = parseAbilities(obj.optJSONArray("abilities")),
-                    isMegaForm = isMega,
-                    singleUsage = singleUsage,
-                    doubleUsage = doubleUsage,
+        private fun parsePokemonMap(
+            reader: JsonReader,
+            intern: (String) -> String,
+        ): LinkedHashMap<String, PokemonEntry> {
+            val entries = LinkedHashMap<String, PokemonEntry>(512)
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                reader.skipValue()
+                throw JSONException("pokemon is not an object")
+            }
+            reader.beginObject()
+            while (reader.hasNext()) {
+                val id = reader.nextName()
+                if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                    reader.skipValue()
+                    continue
+                }
+                entries[id] = parsePokemonEntry(reader, id, intern)
+            }
+            reader.endObject()
+            return entries
+        }
+
+        private fun parsePokemonEntry(
+            reader: JsonReader,
+            id: String,
+            intern: (String) -> String,
+        ): PokemonEntry {
+            var dex = 0
+            var suffix = ""
+            var apiName = ""
+            var baseNameEn = ""
+            var nameZh = ""
+            var nameEn = ""
+            var isBaseFallback = false
+            var complete = false
+            var stats = EMPTY_STATS
+            var typesEn: List<String> = emptyList()
+            var typesZh: List<String> = emptyList()
+            var abilities: List<PokemonAbility> = emptyList()
+            var singleUsage = UsageSet.EMPTY
+            var doubleUsage = UsageSet.EMPTY
+            var fallbackMoves: List<UsageEntry> = emptyList()
+            var fallbackItems: List<UsageEntry> = emptyList()
+            var fallbackNatures: List<UsageEntry> = emptyList()
+            var sourceSeason = ""
+            var sourceFormat = ""
+
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "dex" -> dex = readInt(reader)
+                    "suffix" -> suffix = intern(readString(reader))
+                    "pokemon_api_name" -> apiName = readString(reader)
+                    "base_name_en" -> baseNameEn = readString(reader)
+                    "name_zh" -> nameZh = readString(reader)
+                    "name_en" -> nameEn = readString(reader)
+                    "is_base_fallback" -> isBaseFallback = readBoolean(reader)
+                    "complete" -> complete = readBoolean(reader)
+                    "stats" -> stats = parseStats(reader)
+                    "types_en" -> typesEn = readStringList(reader, intern)
+                    "types_zh" -> typesZh = readStringList(reader, intern)
+                    "abilities" -> abilities = parseAbilities(reader, intern)
+                    "usage" -> {
+                        if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                            reader.beginObject()
+                            while (reader.hasNext()) {
+                                when (reader.nextName()) {
+                                    "single" -> singleUsage = parseUsageSet(reader, intern)
+                                    "double" -> doubleUsage = parseUsageSet(reader, intern)
+                                    else -> reader.skipValue()
+                                }
+                            }
+                            reader.endObject()
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    "common_moves" -> fallbackMoves = parseUsageList(reader, intern)
+                    "common_items" -> fallbackItems = parseUsageList(reader, intern)
+                    "common_natures" -> fallbackNatures = parseUsageList(reader, intern)
+                    "source" -> {
+                        if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                            reader.beginObject()
+                            while (reader.hasNext()) {
+                                when (reader.nextName()) {
+                                    "season" -> sourceSeason = intern(readString(reader))
+                                    "format" -> sourceFormat = intern(readString(reader))
+                                    else -> reader.skipValue()
+                                }
+                            }
+                            reader.endObject()
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+
+            // 兼容 v2 及更早的 data.json：使用率只在顶层 common_* 且只有一份
+            // （当年按双打抓取），与 Windows 解析逻辑一致。
+            if (!singleUsage.available && !doubleUsage.available &&
+                (fallbackMoves.isNotEmpty() || fallbackItems.isNotEmpty() || fallbackNatures.isNotEmpty())
+            ) {
+                doubleUsage = UsageSet(
+                    moves = fallbackMoves,
+                    items = fallbackItems,
+                    natures = fallbackNatures,
+                    season = sourceSeason,
+                    format = sourceFormat.ifBlank { "double" },
                 )
             }
-            return PokedexRepository(entries)
+
+            return PokemonEntry(
+                id = id,
+                dex = dex,
+                suffix = suffix,
+                pokemonApiName = apiName,
+                baseNameEn = baseNameEn,
+                nameZh = nameZh,
+                nameEn = nameEn,
+                isBaseFallback = isBaseFallback,
+                complete = complete,
+                stats = stats,
+                typesEn = typesEn,
+                typesZh = typesZh,
+                abilities = abilities,
+                isMegaForm = isMegaEntry(suffix, apiName),
+                singleUsage = singleUsage,
+                doubleUsage = doubleUsage,
+            )
         }
+
+        private val EMPTY_STATS = PokemonStats(0, 0, 0, 0, 0, 0)
 
         private fun isMegaEntry(suffix: String, apiName: String): Boolean =
             suffix == "MX" || suffix == "MY" || suffix == "MZ" ||
                 (suffix == "M" && apiName.contains("-mega", ignoreCase = true))
 
-        private fun parseStats(obj: JSONObject?): PokemonStats = PokemonStats(
-            hp = obj?.optInt("hp") ?: 0,
-            attack = obj?.optInt("attack") ?: 0,
-            defense = obj?.optInt("defense") ?: 0,
-            specialAttack = obj?.optInt("special-attack") ?: 0,
-            specialDefense = obj?.optInt("special-defense") ?: 0,
-            speed = obj?.optInt("speed") ?: 0,
-        )
+        private fun parseStats(reader: JsonReader): PokemonStats {
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                reader.skipValue()
+                return EMPTY_STATS
+            }
+            var hp = 0
+            var attack = 0
+            var defense = 0
+            var specialAttack = 0
+            var specialDefense = 0
+            var speed = 0
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "hp" -> hp = readInt(reader)
+                    "attack" -> attack = readInt(reader)
+                    "defense" -> defense = readInt(reader)
+                    "special-attack" -> specialAttack = readInt(reader)
+                    "special-defense" -> specialDefense = readInt(reader)
+                    "speed" -> speed = readInt(reader)
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+            return PokemonStats(hp, attack, defense, specialAttack, specialDefense, speed)
+        }
 
-        private fun parseAbilities(array: JSONArray?): List<PokemonAbility> {
-            if (array == null) return emptyList()
-            return (0 until array.length()).mapNotNull { index ->
-                val obj = array.optJSONObject(index) ?: return@mapNotNull null
-                PokemonAbility(
-                    nameEn = obj.optString("name_en"),
-                    nameZh = obj.optString("name_zh"),
-                    descriptionZh = obj.optString("description_zh"),
-                )
+        private fun parseAbilities(
+            reader: JsonReader,
+            intern: (String) -> String,
+        ): List<PokemonAbility> {
+            if (reader.peek() != JsonToken.BEGIN_ARRAY) {
+                reader.skipValue()
+                return emptyList()
+            }
+            val list = ArrayList<PokemonAbility>(3)
+            reader.beginArray()
+            while (reader.hasNext()) {
+                if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                    reader.skipValue()
+                    continue
+                }
+                var nameEn = ""
+                var nameZh = ""
+                var descZh = ""
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    when (reader.nextName()) {
+                        "name_en" -> nameEn = intern(readString(reader))
+                        "name_zh" -> nameZh = intern(readString(reader))
+                        "description_zh" -> descZh = intern(readString(reader))
+                        else -> reader.skipValue()
+                    }
+                }
+                reader.endObject()
+                list.add(PokemonAbility(nameEn, nameZh, descZh))
+            }
+            reader.endArray()
+            return if (list.isEmpty()) emptyList() else list
+        }
+
+        private fun readStringList(
+            reader: JsonReader,
+            intern: (String) -> String,
+        ): List<String> {
+            if (reader.peek() != JsonToken.BEGIN_ARRAY) {
+                reader.skipValue()
+                return emptyList()
+            }
+            val list = ArrayList<String>(2)
+            reader.beginArray()
+            while (reader.hasNext()) {
+                list.add(intern(readString(reader)))
+            }
+            reader.endArray()
+            return if (list.isEmpty()) emptyList() else list
+        }
+
+        private fun parseUsageList(
+            reader: JsonReader,
+            intern: (String) -> String,
+        ): List<UsageEntry> {
+            if (reader.peek() != JsonToken.BEGIN_ARRAY) {
+                reader.skipValue()
+                return emptyList()
+            }
+            val list = ArrayList<UsageEntry>()
+            reader.beginArray()
+            while (reader.hasNext()) {
+                if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                    reader.skipValue()
+                    continue
+                }
+                var nameZh = ""
+                var rank = 0
+                var usagePercent = 0.0
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    when (reader.nextName()) {
+                        "name_zh" -> nameZh = intern(readString(reader))
+                        "rank" -> rank = readInt(reader)
+                        "usage_percent" -> usagePercent = readDouble(reader)
+                        else -> reader.skipValue()
+                    }
+                }
+                reader.endObject()
+                if (nameZh.isNotBlank()) {
+                    list.add(UsageEntry(nameZh, rank, usagePercent))
+                }
+            }
+            reader.endArray()
+            return if (list.isEmpty()) emptyList() else list
+        }
+
+        private fun parseUsageSet(
+            reader: JsonReader,
+            intern: (String) -> String,
+        ): UsageSet {
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                reader.skipValue()
+                return UsageSet.EMPTY
+            }
+            var hasKeys = false
+            var moves: List<UsageEntry> = emptyList()
+            var items: List<UsageEntry> = emptyList()
+            var natures: List<UsageEntry> = emptyList()
+            var season = ""
+            var format = ""
+            reader.beginObject()
+            while (reader.hasNext()) {
+                hasKeys = true
+                when (reader.nextName()) {
+                    "moves" -> moves = parseUsageList(reader, intern)
+                    "items" -> items = parseUsageList(reader, intern)
+                    "natures" -> natures = parseUsageList(reader, intern)
+                    "season" -> season = intern(readString(reader))
+                    "format" -> format = intern(readString(reader))
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+            if (!hasKeys) return UsageSet.EMPTY
+            return UsageSet(moves, items, natures, season, format)
+        }
+
+        private fun readString(reader: JsonReader): String = when (reader.peek()) {
+            JsonToken.NULL -> {
+                reader.nextNull()
+                ""
+            }
+            JsonToken.STRING, JsonToken.NUMBER -> reader.nextString()
+            JsonToken.BOOLEAN -> reader.nextBoolean().toString()
+            else -> {
+                reader.skipValue()
+                ""
             }
         }
 
-        private fun stringList(array: JSONArray?): List<String> {
-            if (array == null) return emptyList()
-            return (0 until array.length()).map { array.optString(it) }
-        }
-
-        private fun parseUsageList(array: JSONArray?): List<UsageEntry> {
-            if (array == null) return emptyList()
-            return (0 until array.length()).mapNotNull { index ->
-                val obj = array.optJSONObject(index) ?: return@mapNotNull null
-                val name = obj.optString("name_zh")
-                if (name.isBlank()) return@mapNotNull null
-                UsageEntry(
-                    nameZh = name,
-                    rank = obj.optInt("rank"),
-                    usagePercent = obj.optDouble("usage_percent", 0.0),
-                )
+        private fun readInt(reader: JsonReader, default: Int = 0): Int = when (reader.peek()) {
+            JsonToken.NULL -> {
+                reader.nextNull()
+                default
+            }
+            JsonToken.NUMBER -> {
+                val raw = reader.nextString()
+                raw.toIntOrNull() ?: raw.toDoubleOrNull()?.toInt() ?: default
+            }
+            JsonToken.STRING -> {
+                val raw = reader.nextString()
+                raw.toIntOrNull() ?: raw.toDoubleOrNull()?.toInt() ?: default
+            }
+            else -> {
+                reader.skipValue()
+                default
             }
         }
 
-        private fun parseUsageSet(obj: JSONObject?): UsageSet {
-            if (obj == null || obj.length() == 0) return UsageSet.EMPTY
-            return UsageSet(
-                moves = parseUsageList(obj.optJSONArray("moves")),
-                items = parseUsageList(obj.optJSONArray("items")),
-                natures = parseUsageList(obj.optJSONArray("natures")),
-                season = obj.optString("season"),
-                format = obj.optString("format"),
-            )
+        private fun readDouble(reader: JsonReader, default: Double = 0.0): Double = when (reader.peek()) {
+            JsonToken.NULL -> {
+                reader.nextNull()
+                default
+            }
+            JsonToken.NUMBER -> reader.nextDouble()
+            JsonToken.STRING -> reader.nextString().toDoubleOrNull() ?: default
+            else -> {
+                reader.skipValue()
+                default
+            }
+        }
+
+        private fun readBoolean(reader: JsonReader, default: Boolean = false): Boolean = when (reader.peek()) {
+            JsonToken.NULL -> {
+                reader.nextNull()
+                default
+            }
+            JsonToken.BOOLEAN -> reader.nextBoolean()
+            JsonToken.STRING -> reader.nextString().toBooleanStrictOrNull() ?: default
+            else -> {
+                reader.skipValue()
+                default
+            }
         }
 
         /**
